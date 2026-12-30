@@ -205,7 +205,15 @@ unsafe fn draw_status(dc: HDC, s: &State) {
     let (title, version_x) = if config::get().demo() {
         (i18n::tr("Pulse · ДЕМО"), 149)
     } else if config::get().has_router() {
-        ("Pulse · OpenWrt".into(), 163)
+        (
+            if config::get().routeros.is_some() {
+                "Pulse · RouterOS"
+            } else {
+                "Pulse · OpenWrt"
+            }
+            .into(),
+            163,
+        )
     } else {
         ("Pulse · Mihomo".into(), 159)
     };
@@ -242,7 +250,11 @@ unsafe fn draw_status(dc: HDC, s: &State) {
         } else if config::get().has_router() && router::mode() != router::NORMAL {
             if router::mode() == router::UNKNOWN && !config::get().demo() {
                 if router::samples().1.is_null() {
-                    "Нет данных OpenWrt"
+                    if config::get().routeros.is_some() {
+                        "Нет данных RouterOS"
+                    } else {
+                        "Нет данных OpenWrt"
+                    }
                 } else if !router::supports(router::FAILOPEN) {
                     &s.label
                 } else {

@@ -20,6 +20,7 @@ use pointer::hover;
 use windows_sys::Win32::UI::Controls::WM_MOUSELEAVE;
 mod demo;
 mod router;
+mod routeros;
 mod site;
 mod summary;
 fn outage() -> bool {
@@ -259,6 +260,7 @@ fn tip(s: &State) -> String {
     let net = match alerts::wan() {
         alerts::DOWN => "Нет интернета",
         alerts::UP => "Интернет доступен",
+        _ if config::get().routeros.is_some() => "RouterOS",
         _ if !router::supports(router::INTERNET) => "OpenWrt",
         _ => "WAN не проверен",
     };

@@ -11,6 +11,21 @@ pub fn tr(s: &str) -> Cow<'_, str> {
 
 fn literal(s: &str) -> Option<&'static str> {
     Some(match s {
+    "Нет данных RouterOS" => "No RouterOS data",
+    "RouterOS   ·   Базовая телеметрия" => "RouterOS   ·   Basic metrics",
+    "Несовместимые настройки RouterOS" => "Conflicting RouterOS settings",
+    "Укажите локальный IPv4 и порт SSH" => "Enter a private IPv4 address and SSH port",
+    "Укажите пользователя SSH" => "Enter the SSH username",
+    "Проверьте файл SSH-ключа в .ssh" => "Check the SSH key file in .ssh",
+    "Проверьте пользователя и ключ SSH" => "Check the SSH username and key",
+    "Нет метрик RouterOS" => "No RouterOS metrics",
+    "SSH · только чтение. Ключ из папки %USERPROFILE%\\.ssh" => "Read-only SSH · Key from %USERPROFILE%\\.ssh",
+    "IPv4 · SSH порт через двоеточие (по умолчанию 22)" => "IPv4 address and optional :port (default 22)",
+    "Пользователь SSH" => "SSH username",
+    "Имя файла ключа" => "Key file name",
+    "Нажмите «Проверить», чтобы получить список портов." => "Click Check to list available interfaces.",
+    "Выберите WAN и LAN и повторите проверку." => "Choose WAN and LAN and test again.",
+    "+   Роутер" => "+   Router",
     "Проверьте интерфейсы WAN и LAN в OpenWrt."=>"Check WAN and LAN interfaces in OpenWrt.",
     "Для замера Pulse открывает доступ на 25 секунд." => "Pulse enables access for 25 seconds per test.",
     "Только готовые зашифрованные архивы с роутера." => "Only existing encrypted archives from the router.",

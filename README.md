@@ -1,5 +1,7 @@
 [English](README.md) · [Русский](README.ru.md)
 
+This branch also supports [MikroTik RouterOS 7 telemetry over SSH](docs/en/routeros.md).
+
 ![Pulse — See where traffic flows.](assets/brand/banner4.png)
 
 **Pulse** is a native Rust app for the Windows tray. See which Mihomo server is active, compare delays and spot outages. Connect OpenWrt to see router load and traffic in the same window.

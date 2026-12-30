@@ -2,6 +2,11 @@
 
 [English guide](docs/en/release.md) · [На русском](docs/ru/release.md)
 
+## Unreleased
+
+- Add optional read-only RouterOS 7 telemetry over SSH with an independent Mihomo API connection.
+- Добавлена необязательная телеметрия RouterOS 7 по SSH с отдельным подключением к API Mihomo.
+
 ## 1.0.8
 
 - Move the entire Windows profile from PulsePreview03 to Pulse on first launch. Rename owned startup entries where Windows has no saved startup decision.

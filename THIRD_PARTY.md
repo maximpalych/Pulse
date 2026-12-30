@@ -8,6 +8,13 @@ The Cargo archives of [delegate](https://github.com/kobzol/rust-delegate), [page
 
 | Package | Version | SPDX | Notices |
 | --- | --- | --- | --- |
+| crypto-bigint | 0.7.12 | Apache-2.0 OR MIT | 1 |
+| crypto-primes | 0.7.2 | Apache-2.0 OR MIT | 1 |
+| hmac | 0.13.0 | MIT OR Apache-2.0 | 1 |
+| pkcs1 | 0.8.0 | Apache-2.0 OR MIT | 1 |
+| rsa | 0.10.0 | MIT OR Apache-2.0 | 1 |
+| serdect | 0.4.3 | Apache-2.0 OR MIT | 1 |
+| sha1 | 0.11.0 | MIT OR Apache-2.0 | 1 |
 | aead | 0.6.1 | MIT OR Apache-2.0 | 1,2 |
 | aes | 0.9.4 | MIT OR Apache-2.0 | 1,3 |
 | aes-gcm | 0.11.1 | Apache-2.0 OR MIT | 1,4 |

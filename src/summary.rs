@@ -244,7 +244,19 @@ pub unsafe fn lower(dc: HDC) {
     let r = |x, y, end, size, col, b, t: &str| text(dc, x, y, end, size, col, b, DT_RIGHT, t);
     rect(dc, 0, LOWER_TOP, WIDTH, HEIGHT - LOWER_TOP, 0x111720, 0);
     if v.is_null() && !config::get().demo() {
-        l(16, 490, 420, 16, SOFT, true, "Нет данных от OpenWrt");
+        l(
+            16,
+            490,
+            420,
+            16,
+            SOFT,
+            true,
+            if config::get().routeros.is_some() {
+                "Нет данных RouterOS"
+            } else {
+                "Нет данных от OpenWrt"
+            },
+        );
         l(
             16,
             523,
@@ -276,7 +288,11 @@ pub unsafe fn lower(dc: HDC) {
             14,
             SOFT,
             false,
-            "OpenWrt   ·   Базовая телеметрия",
+            if config::get().routeros.is_some() {
+                "RouterOS   ·   Базовая телеметрия"
+            } else {
+                "OpenWrt   ·   Базовая телеметрия"
+            },
         );
         live_preview(dc, 550);
         return;

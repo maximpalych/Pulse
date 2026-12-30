@@ -1,5 +1,7 @@
 [English](README.md) · [Русский](README.ru.md)
 
+В этой ветке также доступны [метрики MikroTik RouterOS 7 по SSH](docs/ru/routeros.md).
+
 ![Pulse — See where traffic flows.](assets/brand/banner4.png)
 
 **Pulse** живёт в трее Windows. Видно, какой сервер Mihomo выбран, как меняется задержка и когда пропала связь. Подключите OpenWrt, чтобы на той же панели следить за трафиком и нагрузкой роутера. Приложение написано на Rust.
