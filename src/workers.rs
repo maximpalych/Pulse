@@ -21,7 +21,7 @@ pub(super) fn start(id: usize) -> std::io::Result<()> {
         lifecycle::spawn("telemetry", move || watch(id))?;
         lifecycle::spawn("services", services::run)?;
         lifecycle::spawn("wan", move || alerts::net_loop(id))?;
-        if c.ssh() && c.ssh_backups {
+        if c.telemetry() == config::Telemetry::OpenWrtSsh && c.ssh_backups {
             lifecycle::spawn("backup", sync_worker)?;
         }
         if c.demo() || c.tcp_enabled {

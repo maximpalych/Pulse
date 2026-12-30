@@ -176,12 +176,31 @@ impl Default for Config {
         }
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Telemetry {
+    Disabled,
+    Demo,
+    OpenWrtSsh,
+    Adapter,
+}
+
 impl Config {
     pub fn demo(&self) -> bool {
         self.mode == Mode::Demo
     }
+    pub fn telemetry(&self) -> Telemetry {
+        if self.demo() {
+            Telemetry::Demo
+        } else if self.router_url.is_empty() {
+            Telemetry::Disabled
+        } else if crate::endpoint::is_ssh(&self.router_url) {
+            Telemetry::OpenWrtSsh
+        } else {
+            Telemetry::Adapter
+        }
+    }
     pub fn has_router(&self) -> bool {
-        self.demo() || !self.router_url.is_empty()
+        self.telemetry() != Telemetry::Disabled
     }
     pub fn ssh(&self) -> bool {
         !self.demo() && crate::endpoint::is_ssh(&self.url)
@@ -860,6 +879,27 @@ fn appearance_upgrade_and_round_trip() {
     }
     old.appearance.scale = 0;
     assert!(old.validate().is_err());
+}
+
+#[test]
+fn legacy_telemetry_roundtrip() {
+    let mut cfg = Config::default();
+    let check = |c: &Config, source| {
+        let saved = serde_json::to_vec(c).unwrap();
+        let restored: Config = serde_json::from_slice(&saved).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.telemetry(), source);
+        assert_eq!(restored.has_router(), source != Telemetry::Disabled);
+        assert_eq!(restored.ssh(), source == Telemetry::OpenWrtSsh);
+    };
+    check(&cfg, Telemetry::Demo);
+    cfg.mode = Mode::Mihomo;
+    check(&cfg, Telemetry::Disabled);
+    cfg.router_url = "https://example.org".into();
+    check(&cfg, Telemetry::Adapter);
+    cfg.url = [192u8, 168, 1, 1].map(|v| v.to_string()).join(".");
+    cfg.router_url.clone_from(&cfg.url);
+    check(&cfg, Telemetry::OpenWrtSsh);
 }
 
 #[test]

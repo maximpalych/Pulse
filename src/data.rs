@@ -6,16 +6,15 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn snapshot() -> Option<Value> {
     let c = config::get();
-    if c.demo() {
-        return Some(demo::snapshot());
-    }
-    if !c.has_router() {
-        return None;
-    }
-    let result = mihomo::report(&c.router_url, &c.router_key, Report::Snapshot)
-        .and_then(|v| adapter::normalize(v, &c.wan, &c.lan).ok_or("Нет времени работы роутера"));
-
-    result.ok()
+    use config::Telemetry;
+    let raw = match c.telemetry() {
+        Telemetry::Demo => return Some(demo::snapshot()),
+        Telemetry::Disabled => return None,
+        Telemetry::OpenWrtSsh | Telemetry::Adapter => {
+            mihomo::report(&c.router_url, &c.router_key, Report::Snapshot).ok()?
+        }
+    };
+    adapter::normalize(raw, &c.wan, &c.lan)
 }
 pub fn probe_router(
     url: &str,
@@ -109,7 +108,7 @@ pub fn measure(names: Vec<String>) -> Result<std::collections::HashMap<String, u
         return Err("Проверка TCP отключена");
     }
     // report returns only static diagnostics, never the URL, token or server response.
-    let result = if c.ssh() {
+    let result = if c.telemetry() == config::Telemetry::OpenWrtSsh {
         let raw =
             crate::ssh_tcp::targets(&c.router_url, &c.router_key, &c.mihomo.auto_group, true)?;
         serde_json::from_slice(&raw).map_err(|_| "Неверные адреса TCP")?
