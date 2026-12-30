@@ -202,20 +202,23 @@ unsafe fn draw_status(dc: HDC, s: &State) {
     for (i, h) in [5, 11, 8, 15].into_iter().enumerate() {
         rect(dc, 16 + i as i32 * 5, 24 - h, 3, h, MINT, 3)
     }
+    let (title, version_x) = if config::get().demo() {
+        (i18n::tr("Pulse · ДЕМО"), 149)
+    } else if config::get().has_router() {
+        ("Pulse · OpenWrt".into(), 163)
+    } else {
+        ("Pulse · Mihomo".into(), 159)
+    };
+    left(41, 6, version_x, 14, TEXT, true, &title);
+    let muted = mix(theme::fill(0x11151e), theme::ink(TEXT), 0.56);
     left(
-        41,
-        6,
-        195,
-        14,
-        TEXT,
-        true,
-        if config::get().demo() {
-            "Pulse 1.0 · ДЕМО"
-        } else if config::get().has_router() {
-            "Pulse · OpenWrt"
-        } else {
-            "Pulse · Mihomo"
-        },
+        version_x,
+        8,
+        226,
+        12,
+        muted,
+        false,
+        concat!("v", env!("CARGO_PKG_VERSION")),
     );
     let a = if alerts::wan() == alerts::DOWN || alerts::hot() || session().failed.load(Relaxed) {
         0xff8274
@@ -226,7 +229,7 @@ unsafe fn draw_status(dc: HDC, s: &State) {
     };
     rect(dc, 420, 13, 7, 7, a, 7);
     right(
-        170,
+        227,
         8,
         413,
         12,
@@ -488,7 +491,10 @@ unsafe fn live_dashboard(dc: HDC, s: &State) {
 unsafe fn dashboard(dc: HDC) {
     let (prev, v) = router::samples();
     // Copy at most 64 points so GDI never blocks the sampler on its history lock.
-    let history = router::HISTORY.lock().unwrap().clone();
+    let history = router::HISTORY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
 
     let end = history.back().map(|p| p.time).unwrap_or_default();
     let scale = chart_scale(
@@ -665,13 +671,13 @@ unsafe fn draw_resources(dc: HDC, prev: &serde_json::Value, v: &serde_json::Valu
     .enumerate()
     {
         let x = 15 + i as i32 * 142;
-        let total = v[*key][0].as_f64().unwrap_or(0.);
-        let second = v[*key][1].as_f64().unwrap_or(f64::NAN);
-        let used = if i == 1 { total - second } else { second };
         let pct = if i == 0 {
             router::cpu(prev, v)
         } else {
-            (total > 0. && (0.0..=total).contains(&used)).then_some(100. * used / total)
+            router::counter_pair(&v[*key]).map(|(total, second)| {
+                let used = if i == 1 { total - second } else { second };
+                100.0 * used as f64 / total as f64
+            })
         };
         let val = pct
             .map(|p| format!("{p:.0}%"))

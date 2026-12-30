@@ -1,6 +1,6 @@
 # Дополнительная телеметрия OpenWrt
 
-[English guide](https://github.com/maximpalych/Pulse/blob/v1.0.5/docs/en/telemetry.md) · [На русском](https://github.com/maximpalych/Pulse/blob/v1.0.5/docs/ru/telemetry.md)
+[English guide](https://github.com/maximpalych/Pulse/blob/v1.0.8/docs/en/telemetry.md) · [На русском](https://github.com/maximpalych/Pulse/blob/v1.0.8/docs/ru/telemetry.md)
 
 Модуль openwrt/telemetry.lua возвращает таблицу полей для добавления в ответ адаптера. Он читает уже подготовленные локальные данные. Запросов к провайдерам и контроллеру нет. Вызов Lua 5.1 принимает настройки и текущее время Unix в секундах.
 

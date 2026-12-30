@@ -25,7 +25,7 @@ def run(server, tmp):
     cfg=dict(mode="Mihomo",url=url,mihomo=dict(auto_group="Баланс",selector=""),
             intervals=dict(poll_seconds=2,tcp_seconds=180),notifications=False,
             autostart=False,stale_seconds=390,router_url=url,router_key=server.router_key,tcp_enabled=False,read_only=True,wan="eth1",lan="lan1")
-    folder=tmp/"PulsePreview03"
+    folder=tmp/"Pulse"
     folder.mkdir()
     cmd="""$ErrorActionPreference='Stop';Add-Type -AssemblyName System.Security; $b=[Text.Encoding]::ASCII.GetBytes([Console]::In.ReadToEnd());[IO.File]::WriteAllBytes('profile.dpapi',[Security.Cryptography.ProtectedData]::Protect($b,$null,'CurrentUser'))"""
     subprocess.run(["powershell.exe","-NoProfile","-NonInteractive","-Command",cmd],input=json.dumps(dict(config=cfg,key="")).encode("ascii"),check=True,cwd=folder,creationflags=subprocess.CREATE_NO_WINDOW)

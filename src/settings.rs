@@ -945,7 +945,11 @@ unsafe fn verify_router(h: HWND) {
     FORM.with_borrow_mut(|f| f.verification = Some(Verification { fields, response }));
     status(h, "Проверяем доступ к метрикам…", SOFT);
     InvalidateRect(GetDlgItem(h, VERIFY), null(), 0);
-    SetTimer(h, 2, 90, None);
+    if SetTimer(h, 2, 90, None) == 0 {
+        cancel_probe(h);
+        status(h, "Проверка прервана", RED);
+        return;
+    }
     let _ = crate::lifecycle::spawn("settings", move || {
         let _ = tx.send(data::probe_router(
             &probe.url, &probe.key, &probe.wan, &probe.lan, probe.tcp, &names, &pool,
@@ -1004,7 +1008,11 @@ unsafe fn discover(h: HWND) {
     FORM.with_borrow_mut(|f| f.request = Some(recv));
     status(h, "Получаем список групп…", SOFT);
     InvalidateRect(GetDlgItem(h, PROBE), null(), 0);
-    SetTimer(h, 1, 90, None);
+    if SetTimer(h, 1, 90, None) == 0 {
+        FORM.with_borrow_mut(|f| f.request = None);
+        status(h, "Проверка прервана", RED);
+        return;
+    }
     let _ = crate::lifecycle::spawn("settings", move || {
         let _ = send.send(discover_connection(&url, &key));
     });
@@ -1173,13 +1181,15 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             paint(dc);
             EndPaint(h, &ps);
         }
-        WM_MEASUREITEM => {
+        WM_MEASUREITEM if lp != 0 => {
+            // Win32 supplies a writable structure for this synchronous notification.
             let item = &mut *(lp as *mut windows_sys::Win32::UI::Controls::MEASUREITEMSTRUCT);
             item.itemWidth = px(414) as u32;
             item.itemHeight = px(36) as u32;
             return 1;
         }
-        WM_DRAWITEM => {
+        WM_DRAWITEM if lp != 0 => {
+            // The structure and DC are borrowed only during this callback.
             draw(&*(lp as *const DRAWITEMSTRUCT));
             return 1;
         }
@@ -1372,7 +1382,7 @@ pub fn show() {
         let h = CreateWindowExW(
             WS_EX_APPWINDOW,
             cls.as_ptr(),
-            w(&crate::i18n::tr("Pulse 1.0 · Настройки")).as_ptr(),
+            w(&crate::i18n::tr("Pulse · Настройки")).as_ptr(),
             WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU,
             (r.left + r.right - px(W)) / 2,
             (r.top + r.bottom - px(H)) / 2,
@@ -1456,6 +1466,10 @@ pub fn show() {
                 inst,
                 null(),
             );
+            if c.is_null() {
+                DestroyWindow(h);
+                return;
+            }
             SendMessageW(c, WM_SETFONT, font, 1);
             if class == "EDIT" {
                 SendMessageW(

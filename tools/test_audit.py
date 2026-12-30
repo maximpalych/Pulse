@@ -145,6 +145,13 @@ class Guard(unittest.TestCase):
         for encoding in ("utf-8", "utf-16le"):
             self.assertIn("possible credential", list(audit.audit_exe(b"MZ" + uri.encode(encoding))))
 
+    def test_adjacent_ssh_identification(self):
+        local = b"http://127.0.0.1:9090"
+        ssh = b"SSH-2.0-russh_0.67.1curve25519-sha256curve25519-sha256@libssh.org"
+        self.assertFalse(list(audit.audit_exe(b"MZ" + local + ssh)))
+        for suffix in [b"@example.org", b"SSH-2.0@host", ssh + b" https://user:" + b"password@example.org"]:
+            self.assertIn("possible credential", list(audit.audit_exe(b"MZ" + local + suffix)))
+
     def test_wide_credentials(self):
         blob = ("Bearer " + "X"*20).encode("utf-16le")
         self.assertIn("possible credential", list(audit.audit_exe(b"MZ " + blob)))

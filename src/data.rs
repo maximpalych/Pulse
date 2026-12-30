@@ -87,16 +87,15 @@ pub fn read() -> State {
         ..Default::default()
     })
 }
-pub fn check() -> bool {
+pub fn check() -> Result<(), &'static str> {
     if config::get().demo() {
         demo::check()
     } else if config::get().ssh() {
         let c = config::get();
-        return config::secret()
-            .is_ok_and(|key| crate::openclash::check(&c.url, &key, &c.mihomo.auto_group).is_ok());
+        return crate::openclash::check(&c.url, &config::secret()?, &c.mihomo.auto_group);
     }
     // Worker performs the actual read immediately afterwards.
-    true
+    Ok(())
 }
 pub fn measure(names: Vec<String>) -> Result<std::collections::HashMap<String, u64>, &'static str> {
     if names.is_empty() {
@@ -211,6 +210,7 @@ fn epoch(text: &str) -> Option<u64> {
         dwHighDateTime: 0,
         dwLowDateTime: 0,
     };
+    // SAFETY: both stack values are initialized and live throughout the call.
     if unsafe { SystemTimeToFileTime(&t, &mut f) } == 0 {
         return None;
     }
@@ -316,7 +316,9 @@ fn parse(
             (Some((at, ttl)), Some(sample)) => {
                 let time = &sample["time"];
                 let ts = time.as_u64().or_else(|| time.as_str().and_then(epoch));
-                ts.is_none_or(|ts| ts > at.saturating_add(60) || at.saturating_sub(ts) > ttl)
+                ts.is_none_or(|ts| {
+                    ts == 0 || ts > at.saturating_add(60) || at.saturating_sub(ts) > ttl
+                })
             }
             _ => false,
         };
@@ -374,10 +376,18 @@ fn availability() {
     assert_eq!(epoch("2023-11-14T22:13:20Z"), Some(1700000000));
     assert_eq!(epoch("2023-11-14T21:13:20-01:00"), Some(1700000000));
     assert!(epoch("invalid").is_none());
+    assert!(epoch("2026-02-29T00:00:00Z").is_none());
+    assert!(epoch("2026-10-28T15:40:00+24:00").is_none());
     let mut v = json!({"proxies":{"сеть":{"type":"Selector","now":"a","all":["a","b"]},"a":{"history":[{"delay":90,"time":"2023-11-14T22:13:20Z"}]},"b":{"history":[]}}});
     let s = parse(&v, "сеть", "сеть", Some((1700000061, 60))).unwrap();
     assert_eq!(s.ping, 0);
     assert!(s.manual && s.https_failed.is_empty());
+    let mut invalid = v.clone();
+    invalid["proxies"]["a"]["history"][0]["time"] = json!(0);
+    assert_eq!(
+        parse(&invalid, "сеть", "", Some((10, 60))).unwrap().online,
+        0
+    );
     let s = parse(&v, "сеть", "", Some((1700000060, 60))).unwrap();
     assert_eq!(s.ping, 90);
     assert!(!s.manual && s.enabled);

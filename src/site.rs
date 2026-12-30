@@ -85,9 +85,15 @@ fn line(v: &Value) -> (u32, String, String) {
     (RED, msg.into(), String::new())
 }
 fn check(host: &str) -> View {
+    let route = crate::services::generation();
     let r = data::site(host);
+    if route != crate::services::generation() {
+        return View::Failure("Сервер изменился. Повторите проверку.");
+    }
     if let Some(err) = r["error"].as_str() {
         return View::Failure(match err {
+            "busy" => crate::openclash::BUSY,
+            "coord" => "Не удалось согласовать проверку на роутере.",
             "denied" => "Домен не входит в список разрешённых на роутере.",
             "dns" => "DNS не вернул адрес. Проверьте написание домена.",
             "check" => "Сбой проверки на роутере. Попробуйте ещё раз.",
@@ -116,9 +122,9 @@ unsafe fn paint(dc: HDC) {
         true,
         0,
         if config::get().demo() {
-            "Pulse 1.0 · ДЕМО"
+            "Pulse · ДЕМО"
         } else {
-            "Pulse 1.0 · OpenWrt"
+            "Pulse · OpenWrt"
         },
     );
     SCALE.rect(dc, 0, 43, W, 1, 0x293443, 0);
@@ -170,10 +176,12 @@ unsafe fn paint(dc: HDC) {
                 "Сравнение прямого соединения и VPN."
             },
         ),
-        View::Response(_) => (
+        View::Response(ref reply) => (
             SOFT,
             if config::get().demo() {
                 "Демонстрационные результаты. Сайт не запрашивался."
+            } else if reply["age_sec"].is_u64() {
+                "Недавний результат с роутера (до 10 с)."
             } else {
                 "Результаты HTTPS-проверки с роутера."
             },
@@ -310,7 +318,7 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: usize, lp: isize) -> isize {
             SetDCBrushColor(dc, crate::theme::fill(INPUT).swap_bytes() >> 8);
             return GetStockObject(DC_BRUSH) as isize;
         }
-        WM_DRAWITEM => {
+        WM_DRAWITEM if lp != 0 => {
             draw_button(&*(lp as *const DRAWITEMSTRUCT));
             return 1;
         }
@@ -395,13 +403,15 @@ pub unsafe fn open() {
         GetCursorPos(&mut pt);
         let mut mi: MONITORINFO = zeroed();
         mi.cbSize = size_of::<MONITORINFO>() as _;
-        GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi);
+        if GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+            return;
+        }
         let r = mi.rcWork;
         SCALE.fit(&r, W, H);
         h = CreateWindowExW(
             WS_EX_TOPMOST,
             cls.as_ptr(),
-            w(&crate::i18n::tr("Pulse 1.0   ·   Проверить сайт")).as_ptr(),
+            w(&format!("Pulse · {}", crate::i18n::tr("Проверить сайт"))).as_ptr(),
             WS_POPUP | WS_CLIPCHILDREN | WS_SYSMENU,
             (r.left + r.right - px(W)) / 2,
             (r.top + r.bottom - px(H)) / 2,
@@ -416,7 +426,6 @@ pub unsafe fn open() {
             return;
         }
         crate::round_window(h, px(W), px(H), px(26));
-        WINDOW.store(h as usize, Relaxed);
         let font = crate::typeface::gdi_font(px(16), false, CLEARTYPE_QUALITY as _);
         for (n, class, title, x, y, sx, sy, flags) in [
             (1, "EDIT", "", 32, 122, 286, 22, ES_AUTOHSCROLL as u32),
@@ -446,6 +455,10 @@ pub unsafe fn open() {
                 inst,
                 null(),
             );
+            if child.is_null() {
+                DestroyWindow(h);
+                return;
+            }
             SendMessageW(child, WM_SETFONT, font as usize, 1);
             if n == 1 {
                 SendMessageW(
@@ -456,6 +469,7 @@ pub unsafe fn open() {
                 );
             }
         }
+        WINDOW.store(h as usize, Relaxed);
     }
     ShowWindow(h, SW_SHOW);
     SetForegroundWindow(h);

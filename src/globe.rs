@@ -243,7 +243,7 @@ fn nodes() -> Vec<Node> {
 fn traffic() -> [f32; 2] {
     router::HISTORY
         .lock()
-        .unwrap()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
         .back()
         .map(|p| p.speeds[0].map(|v| v.unwrap_or_default() as f32))
         .unwrap_or_default()
@@ -562,9 +562,9 @@ pub unsafe fn draw(dc: HDC) {
         TEXT,
         true,
         if config::get().demo() {
-            "Pulse 1.0   ·   Карта VPN   ·   ДЕМО"
+            "Pulse   ·   Карта VPN   ·   ДЕМО"
         } else {
-            "Pulse 1.0   ·   Карта узлов"
+            "Pulse   ·   Карта узлов"
         },
     );
     right(325, 13, 426, 14, BLUE, false, "Назад   ×");

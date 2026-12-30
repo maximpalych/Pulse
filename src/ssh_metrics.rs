@@ -188,11 +188,25 @@ fn checks(host: Option<&str>) -> Result<String> {
         base(),
         "\npackage.preload.checks=function()\n",
         include_str!("../openwrt/checks.lua"),
+        "\nend\npackage.preload.coord=function()\n",
+        include_str!("../openwrt/coord.lua"),
         "\nend\n",
         OPTIONS,
         NETWORK,
     ]
     .concat();
+    // Route changes invalidate previous measurements. Never put the server
+    // name itself into the Lua script or the shared cache.
+    let node = state().node.clone();
+    if !node.is_empty() {
+        use sha2::{Digest, Sha256};
+        use std::fmt::Write;
+        s.push_str("\ncfg.pulse_node='");
+        for byte in Sha256::digest(node.as_bytes()) {
+            write!(s, "{byte:02x}").map_err(|_| INVALID)?;
+        }
+        s.push_str("'\n");
+    }
     if let Some(name) = host {
         if !endpoint::public_domain(name) {
             return Err("Проверьте домен");
@@ -201,7 +215,7 @@ fn checks(host: Option<&str>) -> Result<String> {
         s.push_str(
             r#"
  cfg.sites={{kind="service",name="Site",domain=host}}
- io.write(json.stringify(require("checks").site(cfg,host)))
+ io.write(json.stringify(require("coord").site(cfg,host)))
  "#,
         );
     } else {
@@ -215,7 +229,7 @@ fn checks(host: Option<&str>) -> Result<String> {
   for _,row in ipairs(cfg.sites) do if row.kind=="wan" then wan[#wan+1]=row end end
   cfg.sites=wan
  end
- io.write(json.stringify(require("checks").run(cfg,os.time())))
+ io.write(json.stringify(require("coord").batch(cfg)))
  "#,
         );
     }
@@ -225,10 +239,12 @@ fn checks(host: Option<&str>) -> Result<String> {
 #[derive(Default)]
 struct State {
     node: String,
+    waiting_since: Option<Instant>,
     status: BTreeMap<String, bool>,
     events: VecDeque<Value>,
     latest: Value,
-    started: Option<Instant>,
+    next: Option<Instant>,
+    generation: u64,
     busy: bool,
 }
 fn state() -> std::sync::MutexGuard<'static, State> {
@@ -244,6 +260,14 @@ fn now() -> u64 {
         .as_secs()
 }
 impl State {
+    fn ready(&mut self, now: Instant) -> bool {
+        if self.busy || self.next.is_some_and(|t| now < t) {
+            return false;
+        }
+        // Give the independent controller poll time to identify the route.
+        !self.node.is_empty()
+            || now.duration_since(*self.waiting_since.get_or_insert(now)) >= Duration::from_secs(10)
+    }
     fn event(&mut self, v: Value) {
         self.events.push_front(v);
         self.events.truncate(150);
@@ -275,10 +299,13 @@ impl State {
     fn merge(&self, v: &mut Value) {
         if self.latest["checked"]
             .as_u64()
-            .is_some_and(|t| t.abs_diff(now()) <= 150)
+            .is_some_and(|t| now().checked_sub(t).is_some_and(|age| age <= 150))
         {
             for k in ["checked", "internet", "sites"] {
                 v[k] = self.latest[k].clone();
+            }
+            if !crate::router::recent_stamp(v["checked"].as_u64().unwrap_or_default(), now(), 75) {
+                v["internet"] = "unknown".into();
             }
         } else {
             v["internet"] = "unknown".into();
@@ -314,21 +341,20 @@ pub fn observe(url: &str, proxies: &Value) {
     let mut st = state();
     if st.node != node {
         st.node = node.into();
+        st.generation = st.generation.wrapping_add(1);
+        st.latest = Value::Null;
+        st.next = None;
         st.event(json!({"time":now(),"kind":"vpn","scope":"vpn","text":format!("VPN · {node}")}));
     }
 }
 fn refresh(url: &str, key: &str) {
     let mut st = state();
-    if crate::lifecycle::stopping()
-        || st.busy
-        || st
-            .started
-            .is_some_and(|t| t.elapsed() < Duration::from_secs(60))
-    {
+    if crate::lifecycle::stopping() || !st.ready(Instant::now()) {
         return;
     }
     st.busy = true;
-    st.started = Some(Instant::now());
+    st.next = Some(Instant::now() + Duration::from_secs(60));
+    let generation = st.generation;
     drop(st);
     let (url, key) = (url.to_owned(), key.to_owned());
     let worker = crate::lifecycle::spawn("ssh-services", move || {
@@ -338,6 +364,13 @@ fn refresh(url: &str, key: &str) {
             .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
         let mut st = state();
         st.busy = false;
+        if generation != st.generation {
+            return;
+        }
+        if result.as_ref().is_some_and(|v| v["error"] == "busy") {
+            // Avoid retrying every snapshot while another client holds the lock.
+            st.next = Some(Instant::now() + Duration::from_secs(5));
+        }
         if let Some(v) = result.filter(|v| v["sites"].is_array()) {
             st.sample(v)
         }
@@ -404,6 +437,20 @@ mod tests {
         assert!(s.status.is_empty());
         s.sample(json!({"sites":[{"name":"Sample","code":0,"ok":true}]}));
         assert_eq!(s.events.len(), 1);
+    }
+    #[test]
+    fn initial_route_and_expiry() {
+        let mut s = State::default();
+        let start = Instant::now();
+        assert!(!s.ready(start));
+        assert!(s.ready(start + Duration::from_secs(10)));
+        s.node = "first".into();
+        assert!(s.ready(start));
+        s.latest = json!({"checked":now()-80,"sites":[],"internet":"up"});
+        let mut out = json!({});
+        s.merge(&mut out);
+        assert!(out["sites"].is_array());
+        assert_eq!(out["internet"], "unknown");
     }
     #[test]
     fn outages() {

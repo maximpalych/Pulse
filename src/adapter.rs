@@ -193,18 +193,24 @@ pub fn tcp(response: &Value, names: &[String]) -> Result<HashMap<String, u64>, &
         if crate::lifecycle::stopping() {
             break;
         }
-        std::thread::scope(|scope| {
+        std::thread::scope(|scope| -> Result<(), &'static str> {
             let workers: Vec<_> = batch
                 .iter()
-                .map(|(addr, labels)| (labels, scope.spawn(move || connect(*addr))))
-                .collect();
+                .map(|(addr, labels)| {
+                    std::thread::Builder::new()
+                        .spawn_scoped(scope, move || connect(*addr))
+                        .map(|handle| (labels, handle))
+                        .map_err(|_| "Проверка прервана")
+                })
+                .collect::<Result<_, _>>()?;
             for (labels, worker) in workers {
                 let ms = worker.join().ok().flatten().unwrap_or(0);
                 for name in labels {
                     results.insert(name.clone(), ms);
                 }
             }
-        });
+            Ok(())
+        })?;
     }
     Ok(results)
 }

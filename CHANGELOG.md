@@ -2,6 +2,24 @@
 
 [English guide](docs/en/release.md) · [На русском](docs/ru/release.md)
 
+## 1.0.8
+
+- Move the entire Windows profile from PulsePreview03 to Pulse on first launch. Rename owned startup entries where Windows has no saved startup decision.
+- При первом запуске профиль целиком переносится из PulsePreview03 в Pulse. Имя записи автозапуска меняется, если Windows не сохранила для неё отдельное решение.
+
+- Updates started in Pulse now reopen the installed or portable copy in the tray. The Windows sign-in setting stays unchanged.
+- После обновления из Pulse обычная и переносная версии снова запускаются в трее. Настройка запуска при входе в Windows сохраняется.
+
+## 1.0.7
+
+- Coordinate concurrent SSH and CGI checks, keep TCP per device and discard old route measurements. Improve counter validation, profile persistence, update cleanup and downgrade checks.
+- Общие проверки OpenWrt для нескольких ПК, индивидуальные замеры TCP и сброс старых результатов при смене маршрута. Исправлены проверки счётчиков, сохранение профиля, очистка загрузок и защита от понижения версии.
+
+## 1.0.6
+
+- Check stable GitHub releases from the tray or automatically. Confirm downloads and installation separately. Local installation from a manifest remains available.
+- Добавлена автоматическая и ручная проверка стабильных релизов GitHub. Загрузка и установка требуют отдельного подтверждения. Сохранена установка из локального файла.
+
 ## 1.0.5
 
 - Separate event matching, filtering and pagination from the Windows view. Read the local log off the UI thread.

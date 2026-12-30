@@ -3,14 +3,35 @@ use crate::ssh::{exec, run, METRICS};
 type Result<T> = std::result::Result<T, &'static str>;
 pub const PROBE_URL: &str = "https://www.gstatic.com/generate_204";
 const API: &str = "Проверьте OpenClash и порт Mihomo";
-pub fn check(url: &str, key: &str, group: &str) -> Result<()> {
+pub const BUSY: &str = "Проверка уже выполняется другим клиентом";
+
+fn probe_script(group: &str) -> Result<String> {
     let group = crate::endpoint::segment(group)?;
-    let cmd = format!(
-        r#"{CURL}-o /dev/null "http://127.0.0.1:$port/group/{group}/delay?timeout=5000&expected=204&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204""#
-    );
-    run(url, key, &cmd, b"", 20, API)
-        .and_then(controller_body)
-        .map(|_| ())
+    let coord = include_str!("../openwrt/coord.lua");
+    Ok(format!(
+        r#"local coord=(function()
+{coord}
+end)()
+local result=coord.vpn("{group}",function()
+    local pipe=io.popen([==[{CURL}-o /dev/null "http://127.0.0.1:$port/group/{group}/delay?timeout=5000&expected=204&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204"]==])
+    if not pipe then return {{error="api"}} end
+    local status=pipe:read(4)
+    pipe:close()
+    if not status or not status:match("^2%d%d$") then return {{error="api"}} end
+    return {{ok=true}}
+end)
+io.write(result.error or (result.ok and "ok" or "api"))
+"#
+    ))
+}
+
+pub fn check(url: &str, key: &str, group: &str) -> Result<()> {
+    let script = probe_script(group)?;
+    match run(url, key, "timeout 12 lua -", script.as_bytes(), 20, API)?.as_slice() {
+        b"ok" => Ok(()),
+        b"busy" => Err(BUSY),
+        _ => Err(API),
+    }
 }
 const CURL: &str = r#"secret=$(uci -q get openclash.config.dashboard_password) || exit 1
 port=$(uci -q get openclash.config.cn_port || echo 9090)
@@ -64,6 +85,13 @@ pub fn send(url: &str, password: &str, method: &str, path: &str, body: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn group_is_encoded_inside_probe() {
+        let script = probe_script("x]==]$()").unwrap();
+        assert!(script.contains("/group/x%5D%3D%3D%5D%24%28%29/delay"));
+        assert!(!script.contains("x]==]$()"));
+        assert!(probe_script("..").is_err());
+    }
     #[test]
     fn rejects_invalid_proxy_commands() {
         assert!(!snapshot().contains("REMOTE_ADDR"));

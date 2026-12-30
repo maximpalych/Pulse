@@ -252,9 +252,52 @@ pub fn secret() -> Result<String, &'static str> {
 pub(crate) fn root() -> PathBuf {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("PulsePreview03")
+        .map(|dir| dir.join("Pulse"))
+        .unwrap_or_default()
 }
+const PROFILE_DIR_ERROR: &str = "Не удалось открыть папку Pulse. Закройте другие копии программы и повторите запуск. Проверьте права на папки Pulse и PulsePreview03 в %LOCALAPPDATA%.";
+const PROFILE_CONFLICT: &str = "В %LOCALAPPDATA% уже есть папка Pulse без профиля. Прежние данные остались в PulsePreview03. Сохраните обе папки и освободите имя Pulse перед повторным запуском.";
+
+// One same-volume rename preserves DPAPI blobs, pins, history and archives.
+// Never merge independent profiles or replace a directory created concurrently.
+fn prepare_root(dest: &std::path::Path) -> Result<(), &'static str> {
+    use std::{fs, os::windows::ffi::OsStrExt};
+    use windows_sys::Win32::Storage::FileSystem::MoveFileW;
+    let parent = dest.parent().ok_or(PROFILE_DIR_ERROR)?;
+    let _parent = crate::update::local_dirs(parent).ok_or(PROFILE_DIR_ERROR)?;
+    let old = parent.join("PulsePreview03");
+    let exists = |path: &std::path::Path| match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(PROFILE_DIR_ERROR),
+    };
+    if exists(dest)? {
+        let _dest = crate::update::local_dirs(dest).ok_or(PROFILE_DIR_ERROR)?;
+        if !exists(&dest.join("profile.dpapi"))? && exists(&old)? {
+            let _old = crate::update::local_dirs(&old).ok_or(PROFILE_DIR_ERROR)?;
+            if exists(&old.join("profile.dpapi"))? {
+                return Err(PROFILE_CONFLICT);
+            }
+        }
+        return Ok(());
+    }
+    if exists(&old)? {
+        // Release the no-delete directory handle before moving the folder.
+        drop(crate::update::local_dirs(&old).ok_or(PROFILE_DIR_ERROR)?);
+        let wide = |p: &std::path::Path| p.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+        let from = wide(&old);
+        let to = wide(dest);
+        // SAFETY: both UTF-16 paths are terminated and live through the call.
+        if unsafe { MoveFileW(from.as_ptr(), to.as_ptr()) } == 0 {
+            return Err(PROFILE_DIR_ERROR);
+        }
+    } else {
+        fs::create_dir(dest).map_err(|_| PROFILE_DIR_ERROR)?;
+    }
+    crate::update::local_dirs(dest).ok_or(PROFILE_DIR_ERROR)?;
+    Ok(())
+}
+
 pub fn profile() -> PathBuf {
     root().join(if get().demo() { "demo" } else { "mihomo-local" })
 }
@@ -345,7 +388,17 @@ fn load() -> Result<Option<Saved>, &'static str> {
     Ok(Some(saved))
 }
 pub fn init() -> Result<(), String> {
-    std::fs::create_dir_all(root()).map_err(|e| e.to_string())?;
+    let mut prepared = prepare_root(&root());
+    if std::env::args().any(|a| a == "--tray") {
+        for seconds in [1, 2, 4] {
+            if prepared != Err(PROFILE_DIR_ERROR) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(seconds));
+            prepared = prepare_root(&root());
+        }
+    }
+    prepared?;
     let demo = std::env::args().any(|a| a == "--demo");
     let mut loaded = if demo {
         Ok(Some(Saved {
@@ -364,19 +417,18 @@ pub fn init() -> Result<(), String> {
             }
         }
     }
-    let existing = match loaded {
-        Ok(v) => v,
-        Err(e) => {
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::MessageBoxW(null_mut(),w(&format!("{e}. Файл сохранён. Закройте мастер без сохранения, чтобы повторить запуск позже.")).as_ptr(),w("Pulse 1.0").as_ptr(),48);
-            }
-            None
-        }
-    };
+    // Never open a blank setup wizard over a profile that failed to load.
+    let existing = loaded?;
     let _ = FIRST.set(existing.is_none());
     if let Some(mut s) = existing {
         if s.config.ssh() && s.config.router_url == s.config.url {
             s.config.router_key = s.key.clone();
+        }
+        if !demo && s.config.autostart && !s.config.read_only {
+            if let Ok(cmd) = startup_command() {
+                // A failed migration must not prevent use of the existing profile.
+                let _ = startup_name(RUN_PATH, APPROVED, &cmd);
+            }
         }
         let _ = SESSION.set(s);
     }
@@ -386,15 +438,11 @@ fn startup_command() -> Result<String, &'static str> {
     let exe = std::env::current_exe().map_err(|_| "Не найден путь программы")?;
     Ok(format!(r#""{}" --tray"#, exe.display()))
 }
-const RUN_NAME: &str = "PulsePreview03";
+const RUN_NAME: &str = "Pulse";
+const LEGACY_RUN: &str = "PulsePreview03";
+const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
 const STARTUP_ERROR: &str = "Не удалось изменить автозапуск Pulse";
-fn startup(enable: bool) -> Result<(), &'static str> {
-    startup_at(
-        r"Software\Microsoft\Windows\CurrentVersion\Run",
-        &startup_command()?,
-        enable,
-    )
-}
+const RUN_PATH: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 fn run_entry(path: &[u16], name: &[u16]) -> Result<Option<Vec<u16>>, &'static str> {
     let mut value = vec![0u16; 32768];
     let mut bytes = (value.len() * 2) as u32;
@@ -418,9 +466,58 @@ fn run_entry(path: &[u16], name: &[u16]) -> Result<Option<Vec<u16>>, &'static st
         _ => Err(STARTUP_ERROR),
     }
 }
-fn startup_at(location: &str, command: &str, enable: bool) -> Result<(), &'static str> {
+// Do not rename a registration with a Windows-managed startup decision.
+fn startup_name(
+    location: &str,
+    approved: &str,
+    command: &str,
+) -> Result<&'static str, &'static str> {
     let path = w(location);
-    let name = w(RUN_NAME);
+    let legacy = w(LEGACY_RUN);
+    let cmd = w(command);
+    let current = run_entry(&path, &w(RUN_NAME))?;
+    if run_entry(&path, &legacy)?.as_ref() != Some(&cmd) {
+        return Ok(RUN_NAME);
+    }
+    for name in [&legacy, &w(RUN_NAME)] {
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                w(approved).as_ptr(),
+                name.as_ptr(),
+                RRF_RT_ANY,
+                null_mut(),
+                null_mut(),
+                null_mut(),
+            )
+        };
+        if status != 2 {
+            return Ok(LEGACY_RUN);
+        }
+    }
+    if current.as_ref().is_some_and(|v| v != &cmd) {
+        return Ok(LEGACY_RUN);
+    }
+    if current.is_none() {
+        startup_at(location, RUN_NAME, command, true)?;
+    }
+    if let Err(e) = startup_at(location, LEGACY_RUN, command, false) {
+        if current.is_none() {
+            startup_at(location, RUN_NAME, command, false)?;
+        }
+        return Err(e);
+    }
+    Ok(RUN_NAME)
+}
+
+fn startup_at(
+    location: &str,
+    entry: &str,
+    command: &str,
+    enable: bool,
+) -> Result<(), &'static str> {
+    let path = w(location);
+    let name = w(entry);
     let value = w(command);
     // Installed and portable copies share a Run key. Never delete another copy's entry.
     if !enable && run_entry(&path, &name)?.as_ref() != Some(&value) {
@@ -467,13 +564,34 @@ fn isolated_autostart_round_trip() {
     let command = startup_command().unwrap();
     assert!(command.starts_with('"') && command.ends_with("\" --tray"));
     assert_eq!(run_entry(&path.0, &name), Ok(None));
-    startup_at(&location, &command, true).unwrap();
-    assert_eq!(run_entry(&path.0, &name), Ok(Some(w(&command))));
-    startup_at(&location, "another copy", false).unwrap();
-    assert_eq!(run_entry(&path.0, &name), Ok(Some(w(&command))));
-    startup_at(&location, &command, false).unwrap();
+    let old_name = w(LEGACY_RUN);
+    let approved = format!(r"{location}-decisions");
+    let decisions = Key(w(&approved));
+    startup_at(&location, LEGACY_RUN, &command, true).unwrap();
+    startup_at(&approved, LEGACY_RUN, "managed", true).unwrap();
+    assert_eq!(startup_name(&location, &approved, &command), Ok(LEGACY_RUN));
     assert_eq!(run_entry(&path.0, &name), Ok(None));
-    startup_at(&location, &command, false).unwrap();
+    drop(decisions);
+    assert_eq!(startup_name(&location, &approved, "other"), Ok(RUN_NAME));
+    assert_eq!(run_entry(&path.0, &old_name), Ok(Some(w(&command))));
+    assert_eq!(startup_name(&location, &approved, &command), Ok(RUN_NAME));
+    assert_eq!(run_entry(&path.0, &old_name), Ok(None));
+    assert_eq!(startup_name(&location, &approved, &command), Ok(RUN_NAME));
+    assert_eq!(run_entry(&path.0, &name), Ok(Some(w(&command))));
+    // A replacement failure must not discard the entry of a different copy.
+    let temp = std::env::temp_dir().join(format!("pulse-registry-test-{ns}"));
+    std::fs::create_dir(&temp).unwrap();
+    let blocked = temp.join("profile.dpapi");
+    std::fs::create_dir(&blocked).unwrap();
+    assert!(replace_profile(&temp, b"blocked", &location, "another copy", true, false).is_err());
+    assert_eq!(run_entry(&path.0, &name), Ok(Some(w(&command))));
+    std::fs::remove_dir(blocked).unwrap();
+    std::fs::remove_dir(temp).unwrap();
+    startup_at(&location, RUN_NAME, "another copy", false).unwrap();
+    assert_eq!(run_entry(&path.0, &name), Ok(Some(w(&command))));
+    startup_at(&location, RUN_NAME, &command, false).unwrap();
+    assert_eq!(run_entry(&path.0, &name), Ok(None));
+    startup_at(&location, RUN_NAME, &command, false).unwrap();
 }
 pub fn save(mut config: Config, mut key: String) -> Result<(), &'static str> {
     if config.demo() {
@@ -504,19 +622,159 @@ pub fn save(mut config: Config, mut key: String) -> Result<(), &'static str> {
     let bytes = crypt(&mut body, true);
     body.fill(0);
     let bytes = bytes?;
-    let tmp = root().join("profile.tmp");
-    std::fs::write(&tmp, bytes).map_err(|_| "Не удалось записать профиль")?;
-    if auto || get().autostart {
-        startup(auto)?;
-    }
-    if std::fs::rename(tmp, root().join("profile.dpapi")).is_err() {
-        if auto != get().autostart {
-            let _ = startup(get().autostart);
-        }
-        return Err("Не удалось заменить профиль");
-    }
-    Ok(())
+    let was_auto = get().autostart;
+    let cmd = if auto || was_auto {
+        startup_command()?
+    } else {
+        String::new()
+    };
+    replace_profile(&root(), &bytes, RUN_PATH, &cmd, auto, was_auto)
 }
+
+// Keep the path anchored while writing. Never truncate a pre-existing temp
+// file. If replacement fails, restore the actual prior Run entry, which can
+// point to another copy of Pulse.
+fn replace_profile(
+    dir: &std::path::Path,
+    bytes: &[u8],
+    location: &str,
+    command: &str,
+    auto: bool,
+    was_auto: bool,
+) -> Result<(), &'static str> {
+    use std::io::Write;
+    const WRITE: &str = "Не удалось записать профиль";
+    let _guard = crate::update::local_dirs(dir).ok_or(WRITE)?;
+    let tmp = dir.join(format!("profile-{}.tmp", std::process::id()));
+    let mut file = std::fs::File::create_new(&tmp).map_err(|_| WRITE)?;
+    let result = (|| {
+        let written = file.write_all(bytes).and_then(|_| file.sync_all());
+        drop(file);
+        written.map_err(|_| WRITE)?;
+        let previous = if auto || was_auto {
+            let entry = startup_name(location, APPROVED, command)?;
+            let prior = run_entry(&w(location), &w(entry))?;
+            if auto && prior.as_ref().is_some_and(|v| v != &w(command)) {
+                return Err(STARTUP_ERROR);
+            }
+            startup_at(location, entry, command, auto)?;
+            Some((entry, prior))
+        } else {
+            None
+        };
+        if std::fs::rename(&tmp, dir.join("profile.dpapi")).is_err() {
+            if let Some((entry, prior)) = previous {
+                let current = run_entry(&w(location), &w(entry))?;
+                if current == auto.then(|| w(command)) {
+                    match prior {
+                        None => startup_at(location, entry, command, false)?,
+                        Some(value) => {
+                            let old =
+                                String::from_utf16(value.strip_suffix(&[0]).unwrap_or(&value))
+                                    .map_err(|_| STARTUP_ERROR)?;
+                            startup_at(location, entry, &old, true)?;
+                        }
+                    }
+                }
+            }
+            return Err("Не удалось заменить профиль");
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+#[test]
+fn profile_write_keeps_prior_files_on_failure() {
+    let dir = std::env::temp_dir().join(format!("pulse-profile-test-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let tmp = dir.join(format!("profile-{}.tmp", std::process::id()));
+    let dest = dir.join("profile.dpapi");
+    std::fs::write(&tmp, b"other").unwrap();
+    let save = || replace_profile(&dir, b"new", "", "", false, false);
+    assert!(save().is_err());
+    assert_eq!(std::fs::read(&tmp).unwrap(), b"other");
+    std::fs::remove_file(&tmp).unwrap();
+    std::fs::create_dir(&dest).unwrap();
+    assert!(save().is_err());
+    assert!(!tmp.exists());
+    std::fs::remove_dir(&dest).unwrap();
+    save().unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+    std::fs::remove_file(dest).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}
+#[test]
+fn migrate_complete_profile_once() {
+    use std::fs;
+    let base = std::env::temp_dir().join(format!("pulse-migration-{}", std::process::id()));
+    fs::create_dir(&base).unwrap();
+    let old = base.join("PulsePreview03");
+    let new = base.join("Pulse");
+    let mut plain = b"fixture only".to_vec();
+    let encrypted = crypt(&mut plain, true).unwrap();
+    let nested = "mihomo-local/backups-test";
+    fs::create_dir_all(old.join(nested)).unwrap();
+    fs::create_dir(old.join("disable-github-checks")).unwrap();
+    fs::write(old.join("profile.dpapi"), &encrypted).unwrap();
+    let files = [
+        "ssh-test.pin",
+        "mihomo-local/events.txt",
+        "mihomo-local/backups-test/file.cms",
+    ];
+    for name in files {
+        fs::write(old.join(name), name).unwrap();
+    }
+    use std::os::windows::fs::OpenOptionsExt;
+    let guard = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(old.join("profile.dpapi"))
+        .unwrap();
+    assert_eq!(prepare_root(&new), Err(PROFILE_DIR_ERROR));
+    assert!(!new.exists());
+    drop(guard);
+    fs::create_dir(&new).unwrap();
+    fs::write(new.join("keep"), b"keep").unwrap();
+    assert_eq!(prepare_root(&new), Err(PROFILE_CONFLICT));
+    assert_eq!(fs::read(new.join("keep")).unwrap(), b"keep");
+    assert_eq!(fs::read(old.join("profile.dpapi")).unwrap(), encrypted);
+    fs::remove_file(new.join("keep")).unwrap();
+    fs::remove_dir(&new).unwrap();
+    prepare_root(&new).unwrap();
+    assert!(!old.exists());
+    fs::create_dir(&old).unwrap();
+    fs::write(old.join("profile.dpapi"), b"second").unwrap();
+    prepare_root(&new).unwrap();
+    let mut bytes = fs::read(new.join("profile.dpapi")).unwrap();
+    assert_eq!(bytes, encrypted);
+    assert_eq!(crypt(&mut bytes, false).unwrap(), plain);
+    assert_eq!(fs::read(old.join("profile.dpapi")).unwrap(), b"second");
+    for name in files {
+        assert_eq!(fs::read(new.join(name)).unwrap(), name.as_bytes());
+        fs::remove_file(new.join(name)).unwrap();
+    }
+    for folder in [&old, &new] {
+        fs::remove_file(folder.join("profile.dpapi")).unwrap();
+    }
+    for dir in [
+        new.join(nested),
+        new.join("mihomo-local"),
+        new.join("disable-github-checks"),
+        new.clone(),
+        old,
+    ] {
+        fs::remove_dir(dir).unwrap();
+    }
+    prepare_root(&new).unwrap();
+    assert!(new.is_dir());
+    fs::remove_dir(new).unwrap();
+    fs::remove_dir(base).unwrap();
+}
+
 #[test]
 fn encrypted_roundtrip() {
     let mut p = b"test-pulse-01".to_vec();
@@ -528,7 +786,7 @@ fn encrypted_roundtrip() {
 }
 #[test]
 fn isolated() {
-    assert!(profile().ends_with("PulsePreview03/demo"));
+    assert!(profile().ends_with("Pulse/demo"));
     let mut cfg = Config {
         mode: Mode::Mihomo,
         ..Config::default()

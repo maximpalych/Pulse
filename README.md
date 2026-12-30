@@ -4,9 +4,9 @@
 
 **Pulse** is a native Rust app for the Windows tray. See which Mihomo server is active, compare delays and spot outages. Connect OpenWrt to see router load and traffic in the same window.
 
-[![1.0.5](assets/brand/version.svg)](CHANGELOG.md) ![Windows x64](assets/brand/platform.svg) ![Rust](assets/brand/rust.svg) [![MIT](assets/brand/license.svg)](LICENSE) [![Local build](assets/brand/build.svg)](.github/workflows/check.yml)
+[![1.0.8](assets/brand/version.svg)](CHANGELOG.md) ![Windows x64](assets/brand/platform.svg) ![Rust](assets/brand/rust.svg) [![MIT](assets/brand/license.svg)](LICENSE) [![Local build](assets/brand/build.svg)](.github/workflows/check.yml)
 
-**[Download for Windows ↗](https://github.com/maximpalych/Pulse/releases/latest)** · [Portable ZIP](https://github.com/maximpalych/Pulse/releases/download/v1.0.5/Pulse-1.0.5-win64.zip) · [Quick start](docs/en/quick-start.md)
+**[Download for Windows ↗](https://github.com/maximpalych/Pulse/releases/latest)** · [Portable ZIP](https://github.com/maximpalych/Pulse/releases/download/v1.0.8/Pulse-1.0.8-win64.zip) · [Quick start](docs/en/quick-start.md)
 
 Unsigned build. [Verify SHA-256](docs/en/installation.md) before installation. The animation uses offline demo data.
 
@@ -37,7 +37,11 @@ On a dual-core router we measured only this client's SSH session and its child p
 2. Choose one connection method.
     - **Mihomo** — enter a running controller URL such as `http://127.0.0.1:9090` and its API secret if set. Use trusted HTTPS for remote access. Pulse does not install a VPN.
     - **OpenClash alternative** — enter the private router IPv4 and root SSH password. Verify the host fingerprint independently before accepting. Configure WAN and LAN interfaces under OpenWrt.
-3. Test the connection, pick a monitored group and start in read-only mode. Save and click the tray icon. For English, open F1 → «Оформление» → English → «Сохранить».
+3. Connect to the controller, choose a server group and leave **Read-only** enabled. Save your settings, then click the Pulse icon in the system tray.
+
+> **Switch to English**
+>
+> Pulse starts in Russian. With the dashboard open, press **F1**, select the **Display** tab (Оформление), choose **English** and click **Save** (Сохранить).
 
 ## Compatibility
 
@@ -58,7 +62,9 @@ Hardware and firmware vary. Traffic needs two samples. Site comparisons require 
 
 **What is stored?** Windows DPAPI protects saved credentials for your account. Other programs running as you may decrypt them. Keep profiles and logs private. Direct probes may temporarily allow traffic on the router.
 
-**How do I update?** Place the trusted installer and `Pulse-update.json` together. Select the local manifest from the tray update menu. For a portable install, close Pulse and extract the new archive separately.
+**How do I update?** Pulse checks GitHub at startup and daily. Right-click the tray icon and select **Check for updates on GitHub** to check now. [Upgrading from 1.0.5](docs/en/installation.md)
+
+**Contact the author** · [Telegram @maximpalych](https://t.me/maximpalych) · Discord `maximpalych`
 
 ## Documentation
 

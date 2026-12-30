@@ -1,6 +1,6 @@
 # Проверки HTTPS
 
-[English guide](https://github.com/maximpalych/Pulse/blob/v1.0.5/docs/en/health.md) · [На русском](https://github.com/maximpalych/Pulse/blob/v1.0.5/docs/ru/health.md)
+[English guide](https://github.com/maximpalych/Pulse/blob/v1.0.8/docs/en/health.md) · [На русском](https://github.com/maximpalych/Pulse/blob/v1.0.8/docs/ru/health.md)
 
 Модулю openwrt/checks.lua нужны Lua 5.1, nixio, /usr/bin/curl с HTTPS и доверенные корневые сертификаты на роутере. По умолчанию список пуст. Включайте только те домены, к которым разрешены регулярные обращения. Владельцы сайтов видят адрес выхода в сеть.
 

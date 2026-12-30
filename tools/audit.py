@@ -14,7 +14,7 @@ SKIP = {".git", "dist", "target", "tools/__pycache__"}
 ALLOW = re.compile(
     r"(?:\.gitattributes|\.github/(?:workflows/check|dependabot)\.yml|\.github/pull_request_template\.md|\.github/ISSUE_TEMPLATE/(?:bug_report|feature_request)\.md|Cargo\.(?:lock|toml)|BUILD\.ps1|\.gitignore|LICENSE|(?:ARCHITECTURE|CHANGELOG|CHECKS|CONTRIBUTING|OPENWRT|README(?:\.ru)?|ROADMAP|CODE_OF_CONDUCT|SECURITY|TELEMETRY|THIRD_PARTY)\.md|"
     r"docs/(?:en|ru)/[A-Za-z0-9_-]+\.md|assets/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+\.(?:png|svg|gif)|"
-    r"src/(?:(?:adapter|alerts|config|data|demo|drawing|journal|endpoint|openclash|lifecycle|local_log|workers|globe|i18n|main|mihomo|monitor_settings|panel|pointer|router|servers|services|settings|site|ssh|ssh_backup|ssh_metrics|ssh_tcp|summary|theme|typeface|update|updater)\.rs|places\.txt|earth\.bin)|fixtures/(?:proxies|site|snapshot|snapshot-next)\.json|tools/(?:(?:audit|check_links|controller_fixture|icon|package|places|preview|test_audit|test_fixture|test_gateway)\.py|pulse\.iss|test_install\.ps1)|openwrt/(?:pulse-monitor|import-targets|refresh|(?:gateway|checks|targets|telemetry)\.lua|example\.json))"
+    r"src/(?:(?:adapter|alerts|config|data|demo|drawing|journal|endpoint|openclash|lifecycle|local_log|workers|globe|i18n|main|mihomo|monitor_settings|panel|pointer|router|servers|services|settings|site|ssh|ssh_backup|ssh_metrics|ssh_tcp|summary|theme|typeface|update|updater|github_update|update_ui)\.rs|places\.txt|earth\.bin)|fixtures/(?:proxies|site|snapshot|snapshot-next)\.json|tools/(?:(?:audit|check_links|controller_fixture|icon|package|places|preview|test_audit|test_fixture|test_coord|test_gateway)\.py|pulse\.iss|test_install\.ps1)|openwrt/(?:pulse-monitor|import-targets|refresh|(?:gateway|coord|checks|targets|telemetry)\.lua|example\.json))"
 )
 EARTH = "03dab80b2159931375a60c017f512fd9968d35f0b6cdb9a90049bcbea1fa258a"
 EXAMPLES = tuple(map(ipaddress.ip_network, (
@@ -106,7 +106,7 @@ def audit_sources(root, reviewed=None):
                 except UnicodeError:
                     yield f"{name}: invalid text"
                     continue
-                runtime = (name.startswith(("src/", "fixtures/")) or name == "BUILD.ps1") and name not in {"src/ssh.rs","src/openclash.rs","src/mihomo.rs","src/adapter.rs","src/config.rs","src/settings.rs"}
+                runtime = (name.startswith(("src/", "fixtures/")) or name == "BUILD.ps1") and name not in {"src/ssh.rs","src/openclash.rs","src/mihomo.rs","src/adapter.rs","src/config.rs","src/settings.rs","src/github_update.rs"}
                 # A parsed IPv4 address and an input hint do not open sockets.
                 if name == "src/endpoint.rs":
                     text = text.replace("use std::net::Ipv4Addr;", "").replace("https://host:порт", "")
@@ -132,6 +132,11 @@ def audit_exe(data):
     # ssh-key's adjacent PEM parser delimiters followed by the RSA/base64 alphabet.
     # Do not exempt a delimiter followed by a newline or actual key data.
     parser = b"-----BEGIN OPENSSH " + b"PRIVATE KEY----------BEGIN ENCRYPTED " + b"PRIVATE KEY-----RSAABCDEFGHIJKLMNOPQR"
+    # Rust can concatenate the default controller URL and the SSH client ID.
+    # Split just that boundary so an @ in a later KEX name is not URL userinfo.
+    local = b"http://127.0.0.1:9090"
+    ssh_id = b"SSH-2.0-russh_0.67.1curve25519-sha256"
+    data = data.replace(local + ssh_id, local + b" " + ssh_id)
     yield from inspect_text(data.replace(parser,b"pem-parser-markers").decode("latin1"))
     # Decode contiguous wide strings only. Removing every NUL globally joins
     # ASCII literals with unrelated bytes from the next section of the binary.

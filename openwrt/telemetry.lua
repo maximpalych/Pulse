@@ -83,7 +83,7 @@ local function history(v)
   local h=""
   for i=math.max(1,#v-19),#v do
     local sample=v[i]
-    local ms=type(sample)=="table" and uint(sample.delay)
+    local ms=type(sample)=="table" and uint(sample.delay,65535)
     if ms then h=h..(ms>0 and "1" or "0") end
   end
   if #h>0 then return h end

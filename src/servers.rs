@@ -373,7 +373,7 @@ unsafe fn draw_demo_totals(dc: HDC, s: &State, map: &HashMap<String, u64>) {
 unsafe fn draw_columns(dc: HDC, live: bool, full: bool) {
     text(dc, 16, 260, 76, 12, SOFT, true, 0, "Сервер");
     let busy = session().testing.load(Relaxed) || session().busy.load(Relaxed);
-    let action = |a, b, t: &str, disabled| {
+    let action = |a, b, t: &str, disabled: bool| {
         let over = super::hover(a, 255, b, ROWS) && !disabled;
         text(
             dc,

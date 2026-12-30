@@ -48,6 +48,17 @@ fn optional_features() {
     );
     assert_eq!(features(&json!({"time":1})), 31);
 }
+pub(super) fn recent_stamp(checked: u64, now: u64, ttl: u64) -> bool {
+    checked != 0 && checked <= now.saturating_add(60) && now.saturating_sub(checked) <= ttl
+}
+#[test]
+fn reject_clock_jumps_and_stale_observations() {
+    assert!(!recent_stamp(0, 10, 150));
+    assert!(!recent_stamp(1061, 1000, 150));
+    assert!(recent_stamp(1059, 1000, 150));
+    assert!(recent_stamp(850, 1000, 150));
+    assert!(!recent_stamp(849, 1000, 150));
+}
 struct InternetObservation {
     observed: Instant,
     status: String,
@@ -162,16 +173,70 @@ pub fn cpu(old: &Value, new: &Value) -> Option<f64> {
     {
         return Some(p);
     }
-    let total = new["cpu"][0].as_f64()? - old["cpu"][0].as_f64()?;
-    let idle = new["cpu"][1].as_f64()? - old["cpu"][1].as_f64()?;
-    (total > 0. && idle >= 0. && idle <= total).then(|| 100. * (1. - idle / total).clamp(0., 1.))
+    sample_interval(old, new)?;
+    let (a, b) = (counter_pair(&old["cpu"])?, counter_pair(&new["cpu"])?);
+    let total = b.0.checked_sub(a.0)?;
+    let idle = b.1.checked_sub(a.1)?;
+    (total > 0 && idle <= total).then(|| 100. * (total - idle) as f64 / total as f64)
 }
+
+// Reject resets and long gaps consistently for cumulative CPU and byte counters.
+fn sample_interval(old: &Value, new: &Value) -> Option<f64> {
+    let start = old["time"].as_f64()?;
+    let elapsed = new["time"].as_f64()? - start;
+    (start >= 0. && elapsed > 0. && elapsed < 35.).then_some(elapsed)
+}
+
+pub(super) fn counter_pair(raw: &Value) -> Option<(u64, u64)> {
+    let total = raw[0].as_u64()?;
+    let part = raw[1].as_u64()?;
+    (total > 0 && part <= total).then_some((total, part))
+}
+
 pub fn rate(old: &Value, new: &Value, port: &str, idx: usize) -> Option<f64> {
-    let secs = new["time"].as_f64()? - old["time"].as_f64()?;
+    let secs = sample_interval(old, new)?;
+    for v in [old, new] {
+        let link = &v[port][2];
+        if !link.is_null() && link.as_u64().unwrap_or(0) == 0 {
+            return None;
+        }
+    }
     let delta = new[port][idx]
         .as_u64()?
         .checked_sub(old[port][idx].as_u64()?)?;
-    (secs > 0. && secs < 35.).then_some(delta as f64 * 8. / secs / 1e6)
+    let mbps = delta as f64 * 8. / secs / 1e6;
+    mbps.is_finite().then_some(mbps)
+}
+#[test]
+fn link_down_breaks_the_graph() {
+    let a = serde_json::json!({"time":1,"wan":[10,20,0]});
+    let b = serde_json::json!({"time":2,"wan":[20,30,100]});
+    assert_eq!(rate(&a, &b, "wan", 0), None);
+}
+#[test]
+fn rejects_stale_and_impossible_counters() {
+    use serde_json::json;
+    let a = json!({"time":1,"cpu":[100,40]});
+    for t in [0, 1, 36, 100] {
+        assert_eq!(cpu(&a, &json!({"time":t,"cpu":[120,50]})), None);
+    }
+    for pair in [
+        json!([0, 0]),
+        json!([10, 11]),
+        json!([-1, 1]),
+        json!([1]),
+        Value::Null,
+    ] {
+        assert_eq!(counter_pair(&pair), None);
+    }
+    assert_eq!(counter_pair(&json!([256, 0])), Some((256, 0)));
+    let old = json!({"time":0,"cpu":[u64::MAX-2,10],"wan":[0]});
+    let next = json!({"time":1,"cpu":[u64::MAX,11]});
+    assert_eq!(cpu(&old, &next), Some(50.));
+    assert_eq!(
+        rate(&old, &json!({"time":1e-310,"wan":[u64::MAX]}), "wan", 0),
+        None
+    );
 }
 #[test]
 fn counters() {

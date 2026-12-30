@@ -183,13 +183,13 @@ pub fn sync(url: &str, key: &str, remote_dir: &str, remote_ack: &str, local: &Pa
         r#"set -eu
 umask 077
 cd '{remote_dir}'
-exec 8<index
-flock -x 8
+exec 8<.
+flock -xn 8
 test "$(sha256sum index | cut -d ' ' -f1)" = '{expected}'
 f='{remote_ack}'
 test ! -L "$f"
 old=0
-if test -e "$f"; then test -f "$f"; old=$(cat "$f"); fi
+if test -e "$f"; then test -f "$f"; old=$(head -c 12 "$f"); test "${{#old}}" -le 10; fi
 case "$old" in ''|*[!0-9]*) exit 1;; esac
 if test "$old" -lt {latest}; then
   tmp=$(mktemp "$f.XXXXXX")

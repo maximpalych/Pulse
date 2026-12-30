@@ -318,7 +318,10 @@ impl Tracker {
     }
 
     pub fn observe(&mut self, id: usize, v: &Value, mode: usize) {
-        let temp = v["cpu_temp"].as_u64().unwrap_or_default() as usize;
+        let temp = v["cpu_temp"]
+            .as_u64()
+            .filter(|n| *n < 150_000)
+            .unwrap_or_default() as usize;
         TEMP.store(temp, Relaxed);
         self.missing.alert(
             Category::Router,
@@ -410,7 +413,7 @@ impl Tracker {
                 ("Штатная маршрутизация", recovery),
             );
         }
-        if let Some(mem) = v["ram"][1].as_u64() {
+        if let Some((_, mem)) = router::counter_pair(&v["ram"]) {
             let low = prefs.ram_mb;
             let clear = low.saturating_add(low.min(12));
             self.lowmem.alert(
@@ -428,26 +431,23 @@ impl Tracker {
                 ),
             );
         }
-        if let (Some(t), Some(u)) = (v["disk"][0].as_u64(), v["disk"][1].as_u64()) {
-            if t > 0 {
-                let full = prefs.disk_pct;
-                let clear = full.saturating_sub(5).max(1);
-                self.disk.alert(
-                    Category::Router,
-                    id,
-                    u as u128 * 100
-                        >= t as u128 * (if self.disk.on { clear } else { full }) as u128,
-                    (3, 2),
-                    (
-                        "Хранилище заполнено",
-                        &format!("На роутере занято не менее {full}% хранилища."),
-                    ),
-                    (
-                        "Место освобождено",
-                        &format!("Занято менее {clear}% хранилища."),
-                    ),
-                )
-            }
+        if let Some((t, u)) = router::counter_pair(&v["disk"]) {
+            let full = prefs.disk_pct;
+            let clear = full.saturating_sub(5).max(1);
+            self.disk.alert(
+                Category::Router,
+                id,
+                u as u128 * 100 >= t as u128 * (if self.disk.on { clear } else { full }) as u128,
+                (3, 2),
+                (
+                    "Хранилище заполнено",
+                    &format!("На роутере занято не менее {full}% хранилища."),
+                ),
+                (
+                    "Место освобождено",
+                    &format!("Занято менее {clear}% хранилища."),
+                ),
+            )
         }
     }
 }
@@ -483,7 +483,15 @@ pub fn net_loop(id: usize) {
             }
             continue;
         }
-        let result = data::internet();
+        // Legacy live link checks may have no timestamp. A dated result
+        // must not masquerade as fresh just because the same cache was read.
+        let result = data::internet().filter(|(_, stamp)| {
+            stamp.is_none_or(|t| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .is_ok_and(|now| router::recent_stamp(t, now.as_secs(), 150))
+            })
+        });
         if lifecycle::stopping() {
             return;
         }

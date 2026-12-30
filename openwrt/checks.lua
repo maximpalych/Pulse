@@ -14,6 +14,11 @@ local function domain(s)
     return s
 end
 
+-- Lua %c depends on the system locale and may match a byte inside UTF-8.
+local function has_control(name)
+    return name:find("[%z\1-\31\127]") or name:find("\194[\128-\159]")
+end
+
 local function targets(config)
     local limit, list = {wan=3,service=12}, {}
     if type(config) ~= "table" or type(config.sites) ~= "table" then return list end
@@ -21,7 +26,7 @@ local function targets(config)
         if i > 15 then break end
         if type(site) == "table" and (limit[site.kind] or 0) > 0 then
             local name, host = site.name, domain(site.domain)
-            if host and type(name) == "string" and #name > 0 and #name <= 48 and not name:find("%c") then
+            if host and type(name) == "string" and #name > 0 and #name <= 48 and not has_control(name) then
                 list[#list+1] = {kind=site.kind,name=name,host=host}
                 limit[site.kind] = limit[site.kind]-1
             end
@@ -118,13 +123,18 @@ function M.run(config,now)
     return state
 end
 
-function M.site(config,input)
+function M.allowed(config,input)
     local host = domain(input)
     local allowed = false
     for _,t in ipairs(targets(config)) do
         if t.host==host then allowed=true break end
     end
-    if not allowed then return {error="denied"} end
+    return allowed
+end
+
+function M.site(config,input)
+    local host=domain(input)
+    if not M.allowed(config,input) then return {error="denied"} end
     local iface,port = config.direct_interface,config.site_proxy_port
     if type(iface)~="string" or #iface>15 or not iface:match("^[a-zA-Z0-9_][a-zA-Z0-9_.%-]*$")
         or type(port)~="number" or port<1 or port>65535 or port%1~=0 then

@@ -57,9 +57,16 @@ unsafe fn font(size: i32, bold: bool) -> *mut GpFont {
             lf.lfFaceName[..face.len()].copy_from_slice(&face);
             let mut f = null_mut();
             let dc = GetDC(null_mut());
-            GdipCreateFontFromLogfontW(dc, &lf, &mut f);
+            if dc.is_null() {
+                return null_mut();
+            }
+            let status = GdipCreateFontFromLogfontW(dc, &lf, &mut f);
             ReleaseDC(null_mut(), dc);
-            f
+            if status == 0 {
+                f
+            } else {
+                null_mut()
+            }
         })
     })
 }
@@ -89,7 +96,10 @@ impl Surface {
             return None;
         }
         let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut ptr, null_mut(), 0);
-        if bitmap.is_null() {
+        if bitmap.is_null() || ptr.is_null() {
+            if !bitmap.is_null() {
+                DeleteObject(bitmap);
+            }
             DeleteDC(dc);
             return None;
         }
@@ -107,7 +117,11 @@ impl Surface {
         })
     }
     unsafe fn blend(&self, dest: HDC, x: i32, y: i32, width: i32, height: i32, color: u32) -> bool {
-        GdiFlush();
+        // The UI thread owns this DIB. Flush queued drawing before borrowing
+        // pixels exclusively. draw() limits the source to STRIDE x ROWS.
+        if GdiFlush() == 0 {
+            return false;
+        }
         let pixels = std::slice::from_raw_parts_mut(self.pixels, STRIDE * ROWS);
         for row in 0..height as usize {
             for col in 0..width as usize {

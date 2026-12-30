@@ -38,12 +38,18 @@ class Gateway(unittest.TestCase):
           stat=function(p) return getfile(p) end,
           dir=function() local i=0;return function() i=i+1;return ({"lan1","eth1"})[i] end end}
         package.loaded.nixio={getaddrinfo=function() return {{address="1"..".1.1.1"}} end}
+        local fs=package.loaded["nixio.fs"]
+        fs.mkdir=function()return true end
+        fs.lstat=function()return {type="dir",uid=0,modestr="rwx------"} end
+        package.loaded.nixio.open=function()
+          return {lock=function()return true end,close=function()end}
+        end
         os.getenv=getenv
         os.time=function()return 2000000000 end
         os.exit=function() error("done") end
         io.open=function(p)
           local s=getfile(p)
-          if s then return {read=function(_,n)return s:sub(1,n) end,close=function()end} end
+          if s then return {read=function(_,n)if n=="*n" then return tonumber(s:match("^[%d.]+")) end return s:sub(1,n) end,close=function()end} end
         end
         io.write=function(s) status=s end
         probes=0
@@ -106,6 +112,12 @@ class Gateway(unittest.TestCase):
         self.assertTrue(self.request().basic)
         self.request("targets", 404)
 
+    def test_proxy_history_rejects_out_of_range(self):
+        self.cfg["proxies_file"] = "/proxy"
+        self.files["/proxy"] = json.dumps({"proxies": {"node": {"history": [{"delay": 65536}, {"delay": 0}]}}})
+        item = self.request().stability.nodes.node
+        self.assertEqual((item.history, item.pct), ("0", 0))
+
     def test_metrics_and_projection(self):
         self.cfg.update(subscription_file="/sub", backup_file="/bak", failopen_file="/mode",
                         stability_file="/nodes")
@@ -122,6 +134,23 @@ class Gateway(unittest.TestCase):
         self.assertEqual(out.interfaces.eth1[1], 1000)
         self.assertEqual(out.cpu[2], 7)
         self.assertEqual(self.lua.globals().probes, 0)
+
+    def test_utf8_labels_and_controls(self):
+        set_locale = self.lua.eval("os.setlocale")
+        previous = set_locale(None, "ctype")
+        names = ["Яндекс", "a\x00b", "a\nb", "a\x7fb", "a\u0085b"]
+        self.cfg["sites"] = [dict(kind="service", name=n, domain="example.org") for n in names]
+        try:
+            for locale in ("C", "English_United States.1252"):
+                if not set_locale(locale, "ctype"):
+                    continue
+                with self.subTest(locale=locale):
+                    result = self.lua.eval('require("checks").run')(
+                        self.lua.table_from(self.cfg, recursive=True), 2000000000)
+                    self.assertEqual(len(result.sites), 1)
+                    self.assertEqual(result.sites[1].name, names[0])
+        finally:
+            set_locale(previous, "ctype")
 
     def test_probe_limits_and_cache(self):
         result = self.lua.eval('require("checks").run')(self.lua.table_from(self.cfg, recursive=True), 2000000000)

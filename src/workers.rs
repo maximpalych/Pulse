@@ -174,15 +174,22 @@ fn worker(id: usize, rx: mpsc::Receiver<Action>) {
     let mut last_api = None;
     while !lifecycle::stopping() {
         let force = matches!(cmd, Some(Action::Check));
+        let mut joined = false;
         let success = match &cmd {
             Some(Action::Set(name)) => data::choose(name),
-            Some(Action::Check) => data::check(),
+            Some(Action::Check) => match data::check() {
+                Err(crate::openclash::BUSY) => {
+                    joined = true;
+                    true
+                }
+                result => result.is_ok(),
+            },
             None => true,
         };
         if lifecycle::stopping() {
             break;
         }
-        let new = data::read();
+        let mut new = data::read();
         if lifecycle::stopping() {
             break;
         }
@@ -196,6 +203,9 @@ fn worker(id: usize, rx: mpsc::Receiver<Action>) {
         }
         vpn.observe(id, &new);
         selection.observe(&new);
+        if joined && new.enabled {
+            new.label = "VPN проверяет другой ПК".into();
+        }
         let changed = router::tcp_allowed() && new.enabled && membership_changed(&state(), &new);
         if let Some(ref action) = cmd {
             let valid = match action {
@@ -372,6 +382,7 @@ impl Selection {
     }
     fn observe(&mut self, s: &State) {
         if let Some(msg) = self.change(s) {
+            services::route_changed();
             alerts::record(&msg)
         }
     }
@@ -439,7 +450,7 @@ fn extended_live() {
         "manual site keys {:?}",
         site.as_object().unwrap().keys().collect::<Vec<_>>()
     );
-    assert!(data::check());
+    assert_eq!(data::check(), Ok(()));
     for _ in 0..28 {
         let v = data::snapshot().unwrap();
         if let Some(rows) = v["sites"].as_array().filter(|rows| !rows.is_empty()) {

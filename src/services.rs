@@ -7,7 +7,31 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const LIMIT: usize = 12;
 static AVAILABLE: Mutex<Vec<String>> = Mutex::new(Vec::new());
-static CACHE: Mutex<BTreeMap<String, Value>> = Mutex::new(BTreeMap::new());
+struct Samples {
+    generation: u64,
+    rows: BTreeMap<String, Value>,
+}
+impl Samples {
+    fn reset(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.rows.clear();
+    }
+    fn publish(&mut self, generation: u64, host: &str, row: Value) {
+        if generation == self.generation {
+            self.rows.insert(host.into(), row);
+        }
+    }
+}
+static CACHE: Mutex<Samples> = Mutex::new(Samples {
+    generation: 0,
+    rows: BTreeMap::new(),
+});
+pub fn route_changed() {
+    CACHE.lock().unwrap().reset()
+}
+pub fn generation() -> u64 {
+    CACHE.lock().unwrap().generation
+}
 
 pub fn available() -> Vec<String> {
     AVAILABLE.lock().unwrap().clone()
@@ -22,7 +46,10 @@ fn parse(line: &str) -> (&str, Option<String>) {
 
 fn probe_result(reply: &Value, now: u64) -> Value {
     let v = &reply["vpn"];
-    let mut row = json!({"code":-1, "checked":now,"custom":true});
+    let sampled = reply["checked"]
+        .as_u64()
+        .unwrap_or_else(|| now.saturating_sub(reply["age_sec"].as_u64().unwrap_or(0)));
+    let mut row = json!({"code":-1, "checked":sampled,"custom":true});
     if reply["error"].is_string() || !v.is_object() {
         if reply["error"] == "denied" {
             row["denied"] = true.into();
@@ -59,11 +86,7 @@ pub fn fresh(site: &Value, now: u64) -> bool {
     let Some(checked) = site["checked"].as_u64() else {
         return false;
     };
-    checked > 0
-        && checked <= now.saturating_add(60)
-        && now.saturating_sub(checked) <= ttl(site)
-        && site["ok"].is_boolean()
-        && site["code"] != -1
+    router::recent_stamp(checked, now, ttl(site)) && site["ok"].is_boolean() && site["code"] != -1
 }
 
 fn select(sites: &[Value], list: &[String], cache: &BTreeMap<String, Value>) -> Vec<Value> {
@@ -110,9 +133,9 @@ pub fn apply(v: &mut Value) {
     }
     let mut cache = CACHE.lock().unwrap();
     if !router::supports(router::SITE) {
-        cache.clear();
+        cache.rows.clear();
     }
-    let rows = select(sites, &config::get().monitor.services, &cache);
+    let rows = select(sites, &config::get().monitor.services, &cache.rows);
     v["sites"] = Value::Array(rows);
 }
 
@@ -138,10 +161,16 @@ pub fn run() {
     }
     let interval = Duration::from_secs(cfg.monitor.site_seconds.max(30));
     let mut last = BTreeMap::new();
+    let mut route = generation();
     while !crate::lifecycle::stopping() {
         for host in &hosts {
             if crate::lifecycle::stopping() || !router::supports(router::SITE) || router::direct() {
                 break;
+            }
+            let observed = generation();
+            if route != observed {
+                route = observed;
+                last.clear();
             }
             if last
                 .get(host)
@@ -151,6 +180,15 @@ pub fn run() {
             }
             last.insert(host, Instant::now());
             let reply = data::site(host);
+            if reply["error"] == "busy" {
+                // Leave the previous sample and its original expiry untouched.
+                if let Some(t) =
+                    Instant::now().checked_sub(interval.saturating_sub(Duration::from_secs(3)))
+                {
+                    last.insert(host, t);
+                }
+                continue;
+            }
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap_or_default()
@@ -158,7 +196,7 @@ pub fn run() {
             CACHE
                 .lock()
                 .unwrap()
-                .insert(host.clone(), probe_result(&reply, now));
+                .publish(route, host, probe_result(&reply, now));
         }
         if crate::lifecycle::wait(Duration::from_secs(1)) {
             return;
@@ -188,7 +226,24 @@ mod tests {
         assert_eq!(select(&sites, &vec!["x".into(); 17], &cache).len(), 13);
     }
     #[test]
+    fn rejects_late_probes_after_switch() {
+        let mut s = Samples {
+            generation: 0,
+            rows: BTreeMap::new(),
+        };
+        s.publish(0, "host", json!(1));
+        s.reset();
+        assert!(s.rows.is_empty());
+        s.publish(1, "host", json!(2));
+        s.publish(0, "host", json!(3));
+        assert_eq!(s.rows["host"], 2);
+    }
+    #[test]
     fn per_service_freshness() {
+        let cached = probe_result(&json!({"checked":191,"vpn":{"code":0,"status":200}}), 200);
+        assert_eq!(cached["checked"], 191);
+        let aged = probe_result(&json!({"age_sec":7,"vpn":{"code":0,"status":200}}), 200);
+        assert_eq!(aged["checked"], 193);
         let row = json!({"ok":true,"checked":200});
         assert!(fresh(&row, 350));
         assert!(!fresh(&row, 351));

@@ -13,8 +13,16 @@ For OpenClash routers with trusted root access, start with [built-in SSH](ssh.md
 
 ## Optional CGI v2
 
-Copy `gateway.lua`, `checks.lua`, `telemetry.lua` (644) and `refresh` (755) to `/usr/lib/pulse/` as root. Start with `{"version":2}` in `/etc/pulse-monitor.json` (600). Review `openwrt/example.json` before enabling [checks](health.md) or [reports](telemetry.md). To roll back, remove your refresh schedule and restore previous adapter files and settings.
+Copy `gateway.lua`, `coord.lua`, `checks.lua`, `telemetry.lua` (644) and `refresh` (755) to `/usr/lib/pulse/` as root. Start with `{"version":2}` in `/etc/pulse-monitor.json` (600). Review `openwrt/example.json` before enabling [checks](health.md) or [reports](telemetry.md). To roll back, remove your refresh schedule and restore previous adapter files and settings.
 
 [Detailed installation reference in Russian](../../OPENWRT.md)
 
 Verify the CGI account can read the v2 configuration with mode 600. Check ownership if CGI runs as a separate user. Keep the file private.
+
+## Checks from multiple PCs
+
+Clients on 1.0.8 reuse recent router results for matching inputs. SSH sends the code on demand. For CGI v2, update the complete set including `coord.lua`. The coordinator needs root, nixio file locking and writable RAM-backed `/tmp`. Pulse creates `pulse-probes-v1` there with mode 0700. Keep it private. SSH backup acknowledgement also needs `flock`.
+
+Reuse windows start when work begins. Site batches have a 55-second window, single comparisons 10 seconds and manual SSH VPN probes 3 seconds. Background clients retry later on contention. The kernel releases locks on process exit. Rebooting clears the cache. Distinct routes or inputs can require another check. Coordination errors do not count as successful probes.
+
+Direct Mihomo API, older clients and external schedulers do not participate. Only SSH forces group probes. CGI uses scheduled refresh and permitted site comparisons. TCP remains per PC. The last server selection accepted by the controller wins. Clients converge at the next poll.

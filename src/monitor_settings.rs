@@ -124,7 +124,7 @@ fn rows() -> Vec<String> {
 }
 fn visible_slot(id: i32, n: usize) -> bool {
     let i = (id - FIRST) as usize;
-    i / 2 < n || (i / 2 == n && i % 2 == 0)
+    i / 2 < n || (i / 2 == n && i.is_multiple_of(2))
 }
 pub unsafe fn refresh(h: HWND) {
     if tab() != SITES {

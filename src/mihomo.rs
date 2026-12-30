@@ -19,12 +19,14 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 struct Handle(*mut c_void);
 impl Drop for Handle {
     fn drop(&mut self) {
+        // SAFETY: sole owner of a non-null synchronous WinHTTP handle.
         unsafe {
             WinHttpCloseHandle(self.0);
         }
     }
 }
 fn last_error() -> &'static str {
+    // SAFETY: reads only the calling thread error immediately after failure.
     match unsafe { GetLastError() } {
         ERROR_WINHTTP_TIMEOUT => TIMEOUT,
         ERROR_WINHTTP_SECURE_FAILURE => "Ошибка сертификата TLS",
@@ -131,9 +133,11 @@ fn send(
     }
     let headers = w(&headers);
     let deadline = Instant::now() + Duration::from_millis(timeout as u64 + 7500);
+    // SAFETY: requests are synchronous. Each UTF-16 argument survives its call,
+    // buffers are size-bounded and RAII closes handles in reverse dependency order.
     unsafe {
         let session = handle(WinHttpOpen(
-            w("Pulse/1.0").as_ptr(),
+            w(concat!("Pulse/", env!("CARGO_PKG_VERSION"))).as_ptr(),
             WINHTTP_ACCESS_TYPE_NO_PROXY,
             null(),
             null(),

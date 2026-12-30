@@ -90,7 +90,7 @@ pub(super) fn stamp(value: &Value) -> String {
     )
 }
 fn uptime(v: &Value) -> String {
-    let Some(sec) = v.as_f64() else {
+    let Some(sec) = v.as_f64().filter(|sec| *sec >= 0.) else {
         return "—".into();
     };
     let s = sec as u64;
@@ -295,11 +295,7 @@ pub unsafe fn lower(dc: HDC) {
     let sites = v["sites"].as_array().map(Vec::as_slice).unwrap_or_default();
 
     draw_services(dc, sites, now);
-    draw_wan(
-        dc,
-        sites,
-        now.saturating_sub(v["checked"].as_u64().unwrap_or_default()) > 75,
-    );
+    draw_wan(dc, sites, v["checked"].as_u64(), now);
     draw_subscription(dc, &v, now);
     draw_recent(dc, &v);
 }
@@ -408,7 +404,14 @@ unsafe fn draw_services(dc: HDC, sites: &[Value], now: u64) {
         )
     }
 }
-unsafe fn draw_wan(dc: HDC, sites: &[Value], wan_stale: bool) {
+fn wan_fresh(site: &Value, fallback: Option<u64>, now: u64) -> bool {
+    let checked = match site.get("checked") {
+        Some(stamp) => stamp.as_u64(),
+        None => fallback,
+    };
+    checked.is_some_and(|t| crate::router::recent_stamp(t, now, 75))
+}
+unsafe fn draw_wan(dc: HDC, sites: &[Value], batch: Option<u64>, now: u64) {
     let l = |x, y, end, size, col, b, t: &str| text(dc, x, y, end, size, col, b, 0, t);
     let r = |x, y, end, size, col, b, t: &str| text(dc, x, y, end, size, col, b, DT_RIGHT, t);
     l(16, 650, 61, 12, SOFT, true, "WAN");
@@ -422,7 +425,7 @@ unsafe fn draw_wan(dc: HDC, sites: &[Value], wan_stale: bool) {
         if i > 0 {
             rect(dc, x - 9, 651, 1, 15, 0x354151, 0)
         }
-        let (val, c) = result(s, wan_stale);
+        let (val, c) = result(s, !wan_fresh(s, batch, now));
         l(
             x,
             650,
@@ -1045,6 +1048,14 @@ unsafe fn draw_footer(dc: HDC, idx: usize, count: usize, row_count: usize) {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn wan_samples_keep_their_own_age() {
+        assert!(wan_fresh(&json!({}), Some(990), 1000));
+        assert!(!wan_fresh(&json!({"checked":920}), Some(990), 1000));
+        assert!(!wan_fresh(&json!({"checked":null}), Some(990), 1000));
+        assert!(!wan_fresh(&json!({"checked":1100}), Some(990), 1000));
+        assert_eq!(uptime(&json!(-1)), "—");
+    }
     #[test]
     fn utc_and_optional_fields() {
         assert_eq!(stamp(&json!(1704067200)), "01.01.24  00:00");

@@ -1,6 +1,6 @@
 [package]
 name="pulse"
-version="1.0.5"
+version="1.0.8"
 license="MIT"
 authors=["maximpalych"]
 description="Windows tray monitor for Mihomo and optional OpenWrt telemetry"

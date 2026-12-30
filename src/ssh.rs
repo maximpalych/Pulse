@@ -43,7 +43,7 @@ impl client::Handler for Verify {
             .public_key()
             .fingerprint(russh::keys::ssh_key::HashAlg::Sha256)
             .to_string();
-        *self.seen.lock().unwrap() = actual.clone();
+        *self.seen.lock().unwrap_or_else(|e| e.into_inner()) = actual.clone();
         Ok(self.pin.as_ref() == Some(&actual))
     }
 }
@@ -74,7 +74,7 @@ async fn connect(
     .await
     .map_err(|_| DEADLINE)?
     .map_err(|_| {
-        let actual = seen.lock().unwrap();
+        let actual = seen.lock().unwrap_or_else(|e| e.into_inner());
         if actual.is_empty() || expected.as_ref() == Some(&*actual) {
             LOST
         } else {
@@ -91,7 +91,7 @@ pub fn trust(url: &str) -> Result<()> {
     }
     let seen = Arc::new(Mutex::new(String::new()));
     let _ = runtime()?.block_on(connect(ip, None, seen.clone()));
-    let pin = seen.lock().unwrap().clone();
+    let pin = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if pin.is_empty() {
         return Err(LOST);
     }
@@ -99,6 +99,7 @@ pub fn trust(url: &str) -> Result<()> {
         "{ip}\n\n{pin}\n\n{}",
         crate::i18n::tr("Сверьте отпечаток SSH с ключом роутера. Доверять этому ключу?")
     );
+    // SAFETY: synchronous, unowned prompt. Both strings outlive MessageBoxW.
     let answer = unsafe {
         MessageBoxW(
             std::ptr::null_mut(),
@@ -110,6 +111,7 @@ pub fn trust(url: &str) -> Result<()> {
     if answer != IDYES {
         return Err("Подключение отменено");
     }
+    let _locks = crate::update::local_dirs(&crate::config::root()).ok_or(CHANGED)?;
     use std::io::Write;
     std::fs::OpenOptions::new()
         .write(true)
@@ -154,12 +156,32 @@ pub(crate) fn drop_test_session(url: &str, key: &str) {
     assert!(old.handle.is_closed());
 }
 
+fn read_pin(path: &std::path::Path) -> Result<String> {
+    use std::io::Read;
+    let _locks = crate::update::local_dirs(path.parent().ok_or(CHANGED)?).ok_or(CHANGED)?;
+    let (mut f, n) = crate::update::regular(path).ok_or("Подтвердите ключ SSH в настройках")?;
+    // SHA256: plus the 43 unpadded base64 bytes of a SHA-256 fingerprint.
+    if n != 50 {
+        return Err(CHANGED);
+    }
+    let mut bytes = [0; 50];
+    f.read_exact(&mut bytes).map_err(|_| CHANGED)?;
+    if !bytes.starts_with(b"SHA256:")
+        || !bytes[7..]
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"+/".contains(c))
+    {
+        return Err(CHANGED);
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|_| CHANGED)
+}
+
 async fn session(ip: Ipv4Addr, password: &str) -> Result<Arc<Session>> {
     static CACHE: tokio::sync::Mutex<Option<Arc<Session>>> = tokio::sync::Mutex::const_new(None);
     if password.is_empty() {
         return Err(LOGIN);
     }
-    let pin = std::fs::read_to_string(file(ip)).map_err(|_| "Подтвердите ключ SSH в настройках")?;
+    let pin = read_pin(&file(ip))?;
     let mut current = CACHE.lock().await;
     if let Some(s) = current.as_ref() {
         if s.ip == ip
@@ -283,6 +305,25 @@ mod tests {
             assert!(timed.is_err());
         });
         assert!(!healthy.load(Ordering::Acquire));
+    }
+    #[test]
+    fn pin_is_bounded_and_rejects_multiple_links() {
+        let dir = std::env::temp_dir().join(format!("pulse-pin-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("test.pin");
+        let pin = format!("SHA256:{}", "a".repeat(43));
+        std::fs::write(&path, &pin).unwrap();
+        assert_eq!(read_pin(&path), Ok(pin));
+        let alias = dir.join("alias.pin");
+        std::fs::hard_link(&path, &alias).unwrap();
+        assert!(read_pin(&path).is_err());
+        std::fs::remove_file(alias).unwrap();
+        for bad in [vec![0; 50], vec![0; 65536]] {
+            std::fs::write(&path, bad).unwrap();
+            assert!(read_pin(&path).is_err());
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
     #[test]
     fn only_private_ips() {

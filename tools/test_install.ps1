@@ -69,6 +69,39 @@ function Uninstall-TestPackage {
     if ($extra) { throw "Installer leftovers: $($extra.Name)" }
     Write-Output 'Uninstalled, marker retained'
 }
+# In test mode the setup launches only a probe, never the user's app.
+$signal = "$appDir\tray-launch.txt"
+$probeSource = 'fn main() {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().create(true).append(true)
+        .open("tray-launch.txt").unwrap();
+    writeln!(f, "{}", std::env::args().skip(1).collect::<Vec<_>>().join(" ")).unwrap();
+}'
+Set-Content -LiteralPath "$inputDir\probe.rs" -Value $probeSource -Encoding ascii
+& rustc "$inputDir\probe.rs" -o "$inputDir\probe.exe"
+if ($LASTEXITCODE) { throw 'Launch probe compilation failed' }
+function Test-TrayUpdate([switch]$Portable, [switch]$Legacy) {
+    if (Test-Path -LiteralPath $signal) { throw 'Unexpected launch outside the update flow' }
+    $options = @('/DIR="' + $appDir + '"')
+    if ($Portable) { $options += '/PULSELOCAL=1' }
+    if ($Legacy) {
+        Copy-Item -LiteralPath $priorExe -Destination "$appDir\Pulse.exe" -Force
+    } else {
+        $options += '/PULSEUPDATE=1'
+    }
+    Invoke-InstallTestProcess "$inputDir\Pulse-$Version-Setup.exe" -Extra $options
+    for ($i=0; $i -lt 50 -and !(Test-Path -LiteralPath $signal); $i++) {
+        Start-Sleep -Milliseconds 100
+    }
+    if ((Get-Content -LiteralPath $signal -Raw).Trim() -ne '--tray --resume') {
+        throw 'Missing or duplicate tray restart'
+    }
+    Remove-Item -LiteralPath $signal
+    if ((Get-Item -LiteralPath "$appDir\Pulse.exe").VersionInfo.ProductVersion -ne $Version) {
+        throw 'Unexpected version after restart'
+    }
+    Write-Output "OK tray restart portable=$Portable legacy=$Legacy"
+}
 Write-Output "Test workspace $work"
 $hasPrevious = $previous -and ([version]$Version -gt [version]$previous)
 if ($hasPrevious) { Install-TestPackage $previous } else { Install-TestPackage $Version }
@@ -78,16 +111,30 @@ if (!$hasPrevious) {
     Set-Content -LiteralPath "$appDir\Pulse.exe" -Value 'stale' -Encoding ascii
 }
 Install-TestPackage $Version
+Test-TrayUpdate
+if ($hasPrevious) { Test-TrayUpdate -Legacy }
+if ($hasPrevious) {
+    $oldSetup = Join-Path $inputDir "Pulse-$previous-Setup.exe"
+    $before = (Get-FileHash -LiteralPath "$appDir\Pulse.exe").Hash
+    $attempt = Start-Process -FilePath $oldSetup -WorkingDirectory $work -PassThru -Wait -WindowStyle Hidden -ArgumentList @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/NOICONS')
+    if ($attempt.ExitCode -ne 7 -or (Get-FileHash -LiteralPath "$appDir\Pulse.exe").Hash -ne $before) {
+        throw 'Expected PrepareToInstall to reject downgrade before replacing Pulse.exe'
+    }
+    Write-Output 'OK newer executable retained after denied downgrade'
+}
 Assert-TestData
 Uninstall-TestPackage
 Install-TestPackage $Version
 Assert-TestData
 Uninstall-TestPackage
 Install-TestPackage $Version -Portable
+Test-TrayUpdate -Portable
+if ($hasPrevious) { Test-TrayUpdate -Portable -Legacy }
 Assert-TestData
 Write-Output 'OK isolated install, upgrade, removal, startup command matching and portable mode. Real login, registry, shortcuts and signing excluded.'
 
 Set-Content -LiteralPath "$appDir\README.md" -Value 'unrelated' -NoNewline -Encoding ascii
 Invoke-InstallTestProcess "$inputDir\Pulse-$Version-Setup.exe" -Extra @('/PULSELOCAL=1')
 if ((Get-Content -LiteralPath "$appDir\README.md" -Raw) -ne 'unrelated') { throw 'Portable update replaced existing document' }
+if (Test-Path -LiteralPath $signal) { throw 'Manual portable reinstall started Pulse' }
 Write-Output 'OK portable document preservation'

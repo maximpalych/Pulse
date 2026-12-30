@@ -73,7 +73,9 @@ function M.query(cfg,q,now)
   end
   local domain=q:match("^site=([a-zA-Z0-9%.%-]+)$")
   if domain and #domain<=253 and can_compare(cfg) then
-    return require("checks").site(cfg,domain:lower())
+    local ok,coord=pcall(require,"coord")
+    if not ok then return {error="coord"} end
+    return coord.site(cfg,domain:lower())
   end
 end
 
@@ -94,9 +96,7 @@ function M.extend(cfg,v,now)
 end
 
 -- Called only from the local scheduler, never from CGI.
-function M.refresh(cfg)
-  if not has_sites(cfg) then return false end
-  local result=require("checks").run(cfg,os.time())
+local function commit(result)
   local body=json.stringify(result)
   if not body or #body>65536 then return false end
   local tmp=cache..".next"
@@ -107,5 +107,10 @@ function M.refresh(cfg)
   if wrote and closed and os.rename(tmp,cache) then return true end
   os.remove(tmp)
   return false
+end
+function M.refresh(cfg)
+  if not has_sites(cfg) then return false end
+  local result=require("coord").batch(cfg,commit)
+  return result and not result.error
 end
 return M

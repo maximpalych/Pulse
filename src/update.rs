@@ -15,9 +15,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
 
-const MANIFEST: &str = "Pulse-update.json";
-const MAX_JSON: u64 = 16 * 1024;
-const MAX_SETUP: u64 = 64 * 1024 * 1024;
+pub(crate) const MANIFEST: &str = "Pulse-update.json";
+pub(crate) const MAX_JSON: u64 = 16 * 1024;
+pub(crate) const MAX_SETUP: u64 = 64 * 1024 * 1024;
 const LOCAL: &str = "Выберите Pulse-update.json на локальном диске";
 const INVALID: &str = "Некорректное описание обновления";
 const OLD: &str = "Эта версия Pulse уже установлена или устарела";
@@ -34,7 +34,7 @@ struct Manifest {
     sha256: String,
 }
 
-fn version(text: &str) -> Option<[u32; 3]> {
+pub(crate) fn version(text: &str) -> Option<[u32; 3]> {
     let mut parts = text.split('.');
     let mut numbers = [0; 3];
     for n in &mut numbers {
@@ -80,6 +80,7 @@ pub(crate) fn local_dirs(path: &Path) -> Option<Vec<File>> {
         return None;
     }
     let drive = [letter as u16, 58, 92, 0];
+    // SAFETY: stack-owned, nul-terminated drive root, no pointer retained.
     // Removable, fixed or RAM disk. Exclude mapped network drives.
     if !matches!(unsafe { GetDriveTypeW(drive.as_ptr()) }, 2 | 3 | 6) {
         return None;
@@ -116,6 +117,7 @@ pub(crate) fn regular(path: &Path) -> Option<(File, u64)> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(path)
         .ok()?;
+    // SAFETY: integer-only output record. The File remains open during the call.
     let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
     let meta = f.metadata().ok()?;
     if !meta.is_file()
@@ -160,6 +162,8 @@ fn installer_version(path: &Path) -> Option<[u32; 4]> {
     };
     let name: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
     let mut ignored = 0;
+    // SAFETY: name and version buffer live through the synchronous calls.
+    // The returned resource pointer is checked against this buffer before use.
     unsafe {
         let size = GetFileVersionInfoSizeW(name.as_ptr(), &mut ignored);
         if !(1..=4 * 1024 * 1024).contains(&size) {
@@ -201,7 +205,7 @@ fn verify(path: &Path) -> Result<PathBuf, &'static str> {
 pub fn open(path: &Path) -> Result<Package, &'static str> {
     open_for(path, env!("CARGO_PKG_VERSION"))
 }
-fn open_for(path: &Path, current: &str) -> Result<Package, &'static str> {
+pub(crate) fn open_for(path: &Path, current: &str) -> Result<Package, &'static str> {
     if path.file_name().is_none_or(|n| n != MANIFEST) {
         return Err(LOCAL);
     }

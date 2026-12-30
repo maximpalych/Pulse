@@ -58,6 +58,7 @@ use windows_sys::Win32::{
 };
 mod adapter;
 mod config;
+mod github_update;
 mod i18n;
 mod mihomo;
 mod settings;
@@ -68,6 +69,7 @@ mod ssh_tcp;
 mod theme;
 mod typeface;
 mod update;
+mod update_ui;
 mod updater;
 
 fn apply_settings(cfg: config::Config, key: String) -> Result<(), &'static str> {
@@ -318,11 +320,15 @@ fn details(s: &State) -> String {
     )
 }
 unsafe fn tray(h: HWND, action: u32) {
-    let s = state();
     let mut d: NOTIFYICONDATAW = zeroed();
     d.cbSize = size_of::<NOTIFYICONDATAW>() as _;
     d.hWnd = h;
     d.uID = 1;
+    if action == NIM_DELETE {
+        Shell_NotifyIconW(action, &d);
+        return;
+    }
+    let s = state();
     d.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     d.uCallbackMessage = WM_APP + 1;
     let mut pixels = [0u32; 1024];
@@ -359,8 +365,10 @@ unsafe fn tray(h: HWND, action: u32) {
         *a = b
     }
     drop(s);
-    Shell_NotifyIconW(action, &d);
-    DestroyIcon(d.hIcon);
+    if !d.hIcon.is_null() {
+        Shell_NotifyIconW(action, &d);
+        DestroyIcon(d.hIcon);
+    }
 }
 static SCROLL: AtomicUsize = AtomicUsize::new(0);
 static LIMIT: AtomicUsize = AtomicUsize::new(0);
@@ -429,7 +437,9 @@ unsafe fn popup(h: HWND) {
     GetCursorPos(&mut pt);
     let mut mi: MONITORINFO = zeroed();
     mi.cbSize = size_of::<MONITORINFO>() as _;
-    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi);
+    if GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi) == 0 {
+        return;
+    }
     let r = mi.rcWork;
     let visible = viewport(r.bottom - r.top, zoom());
     let height = px(visible);
@@ -602,6 +612,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             }
             WM_RBUTTONUP => {
                 let menu = CreatePopupMenu();
+                if menu.is_null() {
+                    return 0;
+                }
                 let mut pt = zeroed();
                 GetCursorPos(&mut pt);
                 AppendMenuW(
@@ -636,11 +649,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 );
                 AppendMenuW(menu, MF_SEPARATOR, 0, null());
                 AppendMenuW(menu, MF_STRING, 12, w(&i18n::tr("Настройки\tF1")).as_ptr());
+                update_ui::append_menu(menu);
                 AppendMenuW(
                     menu,
-                    MF_STRING,
+                    MF_STRING | update_ui::disabled(),
                     13,
-                    w(&i18n::tr("Установить обновление…")).as_ptr(),
+                    w(&i18n::tr("Установить из файла…")).as_ptr(),
                 );
                 if config::get().demo() {
                     for (id, label, active) in [
@@ -679,6 +693,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                     }
                     12 => settings::show(),
                     13 => updater::choose(h),
+                    14 => update_ui::check(h, true),
+                    15 => update_ui::toggle(h),
                     9 => toggle_globe(h),
                     8 => site::open(),
                     7 => {
@@ -722,6 +738,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         WM_PAINT => draw(h),
         WM_MOUSEMOVE => pointer::moved(h, lp),
         WM_MOUSELEAVE => pointer::reset(h),
+        WM_TIMER if wp == update_ui::DAILY => update_ui::check(h, false),
+        WM_TIMER if wp == update_ui::RESULT => update_ui::finish(h),
         WM_TIMER if wp == GLOBE_TIMER => rotate(h),
 
         WM_TIMER if wp == 793 => {
@@ -840,19 +858,60 @@ fn tcp_value(ms: Option<&u64>, header: bool) -> String {
     }
 }
 fn main() {
+    use std::os::windows::io::{FromRawHandle, OwnedHandle};
+    // Keep the singleton alive through worker shutdown, including early exits.
+    let _singleton;
     unsafe {
+        // Keep the legacy mutex so 1.0.7 cannot write during migration.
+        let class = w("PulsePreview03");
+        let resume = std::env::args().any(|a| a == "--resume");
+        let mut attempt = 0;
+        _singleton = loop {
+            let mutex = CreateMutexW(null(), 0, w("Local\\PulsePreview03").as_ptr());
+            if mutex.is_null() {
+                return;
+            }
+            let existing = GetLastError() == ERROR_ALREADY_EXISTS;
+            // CreateMutexW returned a non-null owned handle even for a
+            // pre-existing object. No other code closes this handle.
+            let handle = OwnedHandle::from_raw_handle(mutex);
+            if !existing {
+                break handle;
+            }
+            // Parallel diagnostics are safe only after migration.
+            if std::env::args().any(|a| a == "--check") {
+                if config::root().is_dir() {
+                    break handle;
+                }
+                std::process::exit(2);
+            }
+            drop(handle);
+            if resume && attempt < 100 {
+                attempt += 1;
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            // A sign-in or update launch must not pop up an existing tray instance.
+            if std::env::args().any(|a| a == "--tray") {
+                return;
+            }
+            let other = FindWindowW(class.as_ptr(), null());
+            if !other.is_null() {
+                PostMessageW(other, WM_APP + 3, 0, 0);
+            }
+            return;
+        };
         if let Err(e) = config::init() {
             MessageBoxW(
                 null_mut(),
                 w(&i18n::tr(&e)).as_ptr(),
-                w("Pulse 1.0").as_ptr(),
+                w(concat!("Pulse ", env!("CARGO_PKG_VERSION"))).as_ptr(),
                 MB_OK | MB_ICONERROR,
             );
             std::process::exit(2);
         }
         let profile = config::get().mode.name();
-        let title = w(&format!("Pulse 1.0 · {profile}"));
-        let class = w("PulsePreview03");
+        let title = w(&format!("Pulse {} · {profile}", env!("CARGO_PKG_VERSION")));
         if std::env::args().any(|a| a == "--check") {
             let s = data::read();
             if std::fs::write(
@@ -865,26 +924,6 @@ fn main() {
             }
             if !s.enabled {
                 std::process::exit(1)
-            }
-            return;
-        }
-        let resume = std::env::args().any(|a| a == "--resume");
-        for attempt in 0..=100 {
-            let mutex = CreateMutexW(null(), 0, w("Local\\PulsePreview03").as_ptr());
-            if mutex.is_null() {
-                return;
-            }
-            if GetLastError() != ERROR_ALREADY_EXISTS {
-                break;
-            }
-            CloseHandle(mutex);
-            if resume && attempt < 100 {
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
-            }
-            let other = FindWindowW(class.as_ptr(), null());
-            if !other.is_null() {
-                PostMessageW(other, WM_APP + 3, 0, 0);
             }
             return;
         }
@@ -932,6 +971,7 @@ fn main() {
                 lifecycle::finish();
                 return;
             }
+            update_ui::startup(h);
             if !std::env::args().any(|a| a == "--tray" || a == "--settings") {
                 popup(h)
             }
