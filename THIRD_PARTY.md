@@ -119,12 +119,8 @@ The Cargo archives of [delegate](https://github.com/kobzol/rust-delegate), [page
 | windows-numerics | 0.3.1 | MIT OR Apache-2.0 | 76,77 |
 | windows-result | 0.4.1 | MIT OR Apache-2.0 | 76,77 |
 | windows-strings | 0.5.1 | MIT OR Apache-2.0 | 76,77 |
-| windows-sys | 0.59.0 | MIT OR Apache-2.0 | 76,77 |
 | windows-sys | 0.61.2 | MIT OR Apache-2.0 | 76,77 |
-| windows-targets | 0.52.6 | MIT OR Apache-2.0 | 76,77 |
 | windows-threading | 0.2.1 | MIT OR Apache-2.0 | 76,77 |
-| windows_x86_64_gnu | 0.52.6 | MIT OR Apache-2.0 | 76,77 |
-| windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 | 76,77 |
 | zeroize | 1.9.2 | Apache-2.0 OR MIT | 17,42 |
 | zmij | 1.0.23 | MIT | 25 |
 
