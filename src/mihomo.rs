@@ -2,7 +2,7 @@
 #[cfg(test)]
 use crate::endpoint::validate_url;
 use crate::endpoint::{endpoint, public_domain, segment};
-use crate::w;
+use crate::{config, w};
 use serde_json::Value;
 use std::{
     ffi::c_void,
@@ -220,6 +220,34 @@ fn send(
     }
 }
 
+pub fn supplemental<T: serde::de::DeserializeOwned>(
+    key: &str,
+    path: &str,
+) -> Result<T, &'static str> {
+    if !matches!(path, "/connections" | "/providers/proxies") {
+        return Err(BAD_API);
+    }
+    let bytes = send(&config::get().url, key, "GET", path, "", 4500)?;
+    if bytes.len() > MAX_BODY {
+        return Err(BAD_API);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| BAD_API)
+}
+
+pub fn switch_route(change: &crate::routing::Change) -> Result<(), &'static str> {
+    let c = config::get();
+    if !c.mihomo.routing.grouped || !c.control() || c.demo() {
+        return Err("Управление отключено в настройках");
+    }
+    let key = config::secret()?;
+    let p = proxies(&c.url, &key)?;
+    if !change.valid(&crate::routing::groups(&p)) || crate::lifecycle::stopping() {
+        return Err("Выбор недоступен");
+    }
+    request(&c.url, &key, Some((&change.group, &change.target)))?;
+    Ok(())
+}
+
 pub fn proxies(url: &str, key: &str) -> Result<Value, &'static str> {
     let v: Value = serde_json::from_slice(&request(url, key, None)?).map_err(|_| BAD_API)?;
     if !v["proxies"].is_object() {
@@ -249,23 +277,15 @@ pub fn groups(url: &str, key: &str) -> Result<Vec<Group>, &'static str> {
 }
 
 fn parse_groups(v: &Value) -> Result<Vec<Group>, &'static str> {
-    let mut list = Vec::new();
-    for (name, g) in v["proxies"].as_object().ok_or(BAD_API)? {
-        if let Some(nodes) = g["all"].as_array() {
-            if segment(name).is_err() || nodes.is_empty() || !nodes.iter().all(Value::is_string) {
-                continue;
-            }
-            list.push(Group {
-                name: name.clone(),
-                kind: g["type"].as_str().unwrap_or("Group").to_owned(),
-                members: nodes
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_owned)
-                    .collect(),
-            });
-        }
-    }
+    v["proxies"].as_object().ok_or(BAD_API)?;
+    let list: Vec<_> = crate::routing::groups(v)
+        .into_iter()
+        .map(|(name, g)| Group {
+            name,
+            kind: g.kind,
+            members: g.choices.into_iter().collect(),
+        })
+        .collect();
     if list.is_empty() {
         return Err(NO_GROUP);
     }

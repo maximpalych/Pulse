@@ -2,6 +2,10 @@
 use crate::{config, px, w};
 use windows_sys::Win32::{Foundation::RECT, Graphics::Gdi::*};
 pub const WIDTH: i32 = 444;
+pub const GLOBE_LEFT: i32 = 325;
+pub fn globe_hit(x: i32, y: i32) -> bool {
+    x >= GLOBE_LEFT && (33..96).contains(&y)
+}
 pub const HEIGHT: i32 = 981;
 pub(super) const TEXT: u32 = 0xdde4ee;
 pub(super) const SOFT: u32 = 0xa0adbf;

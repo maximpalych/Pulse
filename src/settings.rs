@@ -534,7 +534,21 @@ unsafe fn paint(dc: HDC) {
             &read_field(WINDOW.load(Relaxed) as HWND, URL),
         );
         label(dc, 34, 150, W - 34, 15, TEXT, true, 0, "Группа серверов");
-        label(dc, 34, 234, W - 34, 15, TEXT, true, 0, "Управление");
+        label(
+            dc,
+            34,
+            234,
+            W - 34,
+            15,
+            TEXT,
+            true,
+            0,
+            if config::get().mihomo.routing.grouped {
+                "Управление в режиме «Авто / Вручную»"
+            } else {
+                "Управление"
+            },
+        );
         if FORM.with_borrow(|f| f.selector == 0) {
             label(
                 dc,
@@ -545,7 +559,9 @@ unsafe fn paint(dc: HDC) {
                 SOFT,
                 false,
                 0,
-                if FORM.with_borrow(|f| f.selectors.len() == 1) {
+                if config::get().mihomo.routing.grouped {
+                    "Права для групп задаются на вкладке «Маршруты»."
+                } else if FORM.with_borrow(|f| f.selectors.len() == 1) {
                     "Нет совместимого селектора. Доступен только просмотр."
                 } else {
                     "Pulse не будет менять выбранный сервер."
@@ -1125,6 +1141,10 @@ unsafe fn save(h: HWND, demo: bool) {
         cfg.mode = config::Mode::Mihomo;
         cfg.url = read_field(h, URL);
         key = read_field(h, KEY);
+        let prior = config::get();
+        if cfg.url != prior.url || config::secret().as_deref() != Ok(key.as_str()) {
+            cfg.mihomo.routing = config::Routing::default();
+        }
         cfg.mihomo.auto_group = group;
         cfg.mihomo.selector = control;
     }

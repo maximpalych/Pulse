@@ -56,6 +56,8 @@ Hardware and firmware vary. Traffic needs two samples. Site comparisons require 
 
 **VPN control.** With explicit permission, a compatible Selector can change the route for everyone using the group. Auto requires a separate Selector containing the pool and its nodes. Mihomo controls selection.
 
+**F1 → Routing.** Keep Auto / Manual or choose By group. Pick a group for the header. With explicit permission, the Routes menu can switch each `Selector` independently. Enable Traffic and connections for all servers to see concurrent connections on the globe. Both features default to off. [Examples and limitations](docs/en/vpn.md)
+
 ## FAQ
 
 **Why does TCP succeed when HTTPS fails?** TCP times a connection from your PC to a permitted port. HTTPS reflects Mihomo's configured probe through the node. Check the probe URL and interval if results are missing or stale.

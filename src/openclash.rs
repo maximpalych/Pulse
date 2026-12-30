@@ -59,10 +59,10 @@ pub fn send(url: &str, password: &str, method: &str, path: &str, body: &str) -> 
             }
             result
         }
-        ("GET", "/proxies") => run(
+        ("GET", "/proxies" | "/providers/proxies" | "/connections") => run(
             url,
             password,
-            &format!("{CURL}\"http://127.0.0.1:$port/proxies\""),
+            &format!("{CURL}\"http://127.0.0.1:$port{path}\""),
             b"",
             16,
             API,

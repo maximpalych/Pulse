@@ -67,10 +67,32 @@ fn hint(x: i32, y: i32) -> Option<String> {
     if summary::open() || x < 0 {
         return None;
     }
+    if config::get().mihomo.routing.traffic && !router::direct() && drawing::globe_hit(x, y) {
+        let flows = session().flows.lock().unwrap();
+        return Some(match flows.as_ref() {
+            Some(f) => i18n::connections_caption(f.len(), f.values().map(|l| l.count).sum()),
+            None => "Нет данных /connections".into(),
+        });
+    }
+    if config::get().mihomo.routing.grouped
+        && !router::direct()
+        && (33..96).contains(&y)
+        && x < drawing::GLOBE_LEFT
+    {
+        let s = state();
+        return Some(if s.route.is_empty() {
+            s.label.clone()
+        } else {
+            s.route.clone()
+        });
+    }
+    if config::get().mihomo.routing.grouped && (225..255).contains(&y) && x < 185 {
+        return servers::hint(x, y);
+    }
     if !config::get().has_router() {
         return match y {
             68..=94 if x < 310 => Some("Последняя задержка от контроллера Mihomo".into()),
-            103..=135 => Some(config::get().mihomo.auto_group.chars().take(48).collect()),
+            103..=135 => Some(config::get().mihomo.displayed().chars().take(48).collect()),
             136..=219 => Some("Нет замера · данные ещё не получены или устарели".into()),
             _ => servers::hint(x, y),
         };

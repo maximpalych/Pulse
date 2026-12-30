@@ -90,6 +90,14 @@ pub fn hint(x: i32, y: i32) -> Option<String> {
     if live && y < ROWS {
         return match (x, y) {
             (360.., 225..=254) => Some("Открыть журнал · Ctrl+L".into()),
+            (0..185, 225..=254) if config::get().mihomo.routing.grouped => Some(
+                if config::get().control() {
+                    "Группа и направление трафика"
+                } else {
+                    "Только просмотр"
+                }
+                .into(),
+            ),
             (0..185, 225..=254) if !config::get().control() => {
                 Some("Управление отключено в настройках".into())
             }
@@ -131,7 +139,7 @@ pub fn hint(x: i32, y: i32) -> Option<String> {
             } else {
                 "Нет свежего замера".into()
             }
-        } else if config::get().control() && !s.manual {
+        } else if config::get().control() && !s.manual && !config::get().mihomo.routing.grouped {
             "Для выбора сервера включите «Вручную»".into()
         } else {
             clean(name).chars().take(52).collect()
@@ -157,7 +165,7 @@ pub fn hint(x: i32, y: i32) -> Option<String> {
             .into(),
         );
     }
-    if !s.manual {
+    if !s.manual && !config::get().mihomo.routing.grouped {
         return Some("Для выбора сервера включите «Вручную»".into());
     }
     Some(clean(name).chars().take(50).collect())
@@ -252,7 +260,19 @@ pub unsafe fn draw(dc: HDC, s: &State, map: &HashMap<String, u64>, full: bool) {
 unsafe fn draw_mode(dc: HDC, s: &State) {
     let center = |a, b, txt: &str, c| text(dc, a, 230, b, 13, c, true, DT_CENTER, txt);
     let cfg = config::get();
-    if mode_hit(20, 230) {
+    if cfg.mihomo.routing.grouped {
+        rect(dc, 13, 225, 171, 29, 0x203b39, 12);
+        center(
+            14,
+            183,
+            if cfg.control() {
+                "Маршруты  ▾"
+            } else {
+                "Группы · просмотр  ▾"
+            },
+            BLUE,
+        );
+    } else if mode_hit(20, 230) {
         rect(dc, 13, 225, 171, 29, 0x202935, 12);
         for (a, b, txt, selected) in [
             (15, MODE_SPLIT, "Авто", !s.manual),

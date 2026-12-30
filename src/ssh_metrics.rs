@@ -323,21 +323,10 @@ fn active(url: &str) -> bool {
     let cfg = config::get();
     !cfg.demo() && cfg.router_url == url
 }
-pub fn observe(url: &str, proxies: &Value) {
-    if !active(url) {
+pub fn observe(url: &str, node: &str) {
+    if !active(url) || node.is_empty() || node.len() > 256 || node.chars().any(char::is_control) {
         return;
     }
-    let cfg = &config::get().mihomo;
-    let p = proxies.get("proxies").unwrap_or(proxies);
-    let selected = p[&cfg.selector]["now"]
-        .as_str()
-        .filter(|n| !n.is_empty() && *n != cfg.auto_group)
-        .or_else(|| p[&cfg.auto_group]["now"].as_str());
-    let Some(node) =
-        selected.filter(|s| !s.is_empty() && s.len() <= 256 && !s.chars().any(char::is_control))
-    else {
-        return;
-    };
     let mut st = state();
     if st.node != node {
         st.node = node.into();

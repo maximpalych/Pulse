@@ -61,6 +61,7 @@ mod config;
 mod github_update;
 mod i18n;
 mod mihomo;
+mod routing;
 mod settings;
 mod ssh;
 mod ssh_backup;
@@ -92,6 +93,8 @@ fn apply_settings(cfg: config::Config, key: String) -> Result<(), &'static str> 
 
 #[derive(Default)]
 struct State {
+    groups: std::sync::Arc<routing::Groups>,
+    route: String,
     level: usize,
     label: String,
     now: String,
@@ -106,6 +109,7 @@ struct State {
 }
 #[derive(Default)]
 struct Session {
+    flows: Mutex<Option<routing::Traffic>>,
     events: local_log::History,
     status: Mutex<State>,
     control: Mutex<Option<mpsc::Sender<Action>>>,
@@ -171,6 +175,7 @@ static TASK: OnceLock<u32> = OnceLock::new();
 static EXPANDED: AtomicBool = AtomicBool::new(false);
 static START: AtomicUsize = AtomicUsize::new(0);
 enum Action {
+    Route(routing::Change),
     Set(String),
     Check,
 }
@@ -481,6 +486,120 @@ unsafe fn flip(h: HWND, next: bool) {
     );
     InvalidateRect(h, null(), 0);
 }
+fn routes_hit(x: i32, y: i32) -> bool {
+    config::get().mihomo.routing.grouped && (12..185).contains(&x) && (225..255).contains(&y)
+}
+unsafe fn routes_menu(h: HWND) {
+    if session().busy.load(Relaxed) {
+        return;
+    }
+    let groups = state().groups.clone();
+    if groups.is_empty() {
+        MessageBoxW(
+            h,
+            w(&i18n::tr("Сначала обновите данные Mihomo")).as_ptr(),
+            w("Pulse").as_ptr(),
+            MB_OK | MB_ICONINFORMATION,
+        );
+        popup(h);
+        return;
+    }
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let cfg = config::get();
+    let mut actions = Vec::new();
+    for selector in [true, false] {
+        let mut section = false;
+        for (name, g) in groups
+            .iter()
+            .filter(|(_, g)| (g.kind == "Selector") == selector)
+        {
+            if !section && !selector {
+                AppendMenuW(menu, MF_SEPARATOR, 0, null());
+            }
+            section = true;
+            let chain = routing::path(&groups, name);
+            let summary = if chain.len() > 1 {
+                chain[1..].join(" → ")
+            } else {
+                g.kind.clone()
+            };
+            let heading = format!("{name}\t{summary}").replace('&', "&&");
+            let sub = CreatePopupMenu();
+            if sub.is_null() {
+                continue;
+            }
+            let editable = selector && cfg.control() && g.choices.contains(&g.now);
+            for choice in &g.choices {
+                let mut flags = MF_STRING;
+                if choice == &g.now && g.kind != "LoadBalance" {
+                    flags |= MF_CHECKED
+                }
+                if !editable || name == choice {
+                    flags |= MF_GRAYED
+                }
+                let caption = if let Some(child) = groups.get(choice) {
+                    format!("{choice}\t{}", child.kind)
+                } else {
+                    choice.clone()
+                };
+                actions.push((name, choice));
+                AppendMenuW(
+                    sub,
+                    flags,
+                    actions.len(),
+                    w(&caption.replace('&', "&&")).as_ptr(),
+                );
+            }
+            if AppendMenuW(menu, MF_POPUP, sub as usize, w(&heading).as_ptr()) == 0 {
+                DestroyMenu(sub);
+            }
+        }
+    }
+    let mut pos = zeroed();
+    GetCursorPos(&mut pos);
+    let selected = TrackPopupMenu(
+        menu,
+        TPM_RETURNCMD | TPM_NONOTIFY,
+        pos.x,
+        pos.y,
+        0,
+        h,
+        null(),
+    );
+    DestroyMenu(menu);
+    if selected <= 0 || !cfg.control() {
+        return;
+    }
+    let Some(&(name, target)) = actions.get(selected as usize - 1) else {
+        return;
+    };
+    let change = routing::Change {
+        group: name.clone(),
+        previous: groups[name].now.clone(),
+        target: target.clone(),
+    };
+    if !change.valid(&groups) {
+        return;
+    }
+    let message = format!(
+        "{name}\n{} → {target}\n\n{}",
+        change.previous,
+        i18n::tr("Изменить маршрут группы для всех устройств?")
+    );
+    let accepted = MessageBoxW(
+        h,
+        w(&message).as_ptr(),
+        w(&i18n::tr("Маршруты")).as_ptr(),
+        MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONWARNING,
+    ) == IDOK;
+    popup(h);
+    if accepted && !session().busy.load(Relaxed) {
+        session().submit(Action::Route(change));
+    }
+}
 unsafe fn click(h: HWND, x: i32, y: i32) {
     if summary::open() {
         summary::click(h, x, y);
@@ -507,6 +626,10 @@ unsafe fn click(h: HWND, x: i32, y: i32) {
         return;
     }
     if !config::get().demo() {
+        if routes_hit(x, y) {
+            routes_menu(h);
+            return;
+        }
         if toggle_hit(x, y) {
             settings::show();
             return;
@@ -539,7 +662,7 @@ unsafe fn click(h: HWND, x: i32, y: i32) {
             return;
         }
         Action::Check
-    } else if !s.enabled || !config::get().control() {
+    } else if !s.enabled || !config::get().control() || config::get().mihomo.routing.grouped {
         return;
     } else if mode_hit(x, y) && config::get().mihomo.auto_group != config::get().mihomo.selector {
         if (x >= MODE_SPLIT) == s.manual {
@@ -794,6 +917,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 } else {
                     !router::direct()
                         && (globe::hit(p.x, p.y)
+                            || routes_hit(p.x, p.y)
                             || check_hit(p.x, p.y)
                             || toggle_hit(p.x, p.y)
                             || expand_hit(p.x, p.y)

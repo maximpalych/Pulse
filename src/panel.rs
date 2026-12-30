@@ -9,7 +9,7 @@ fn mix(a: u32, b: u32, t: f32) -> u32 {
     };
     f(0) | f(8) | f(16)
 }
-const GLOBE_LEFT: i32 = 325;
+use crate::drawing::GLOBE_LEFT;
 const BANNER_H: i32 = 63;
 pub const GLOBE_TIMER: usize = 796;
 
@@ -25,10 +25,12 @@ pub fn globe_enabled() -> bool {
     MOTION.get()
 }
 pub unsafe fn toggle_globe(h: HWND) {
-    let enabled = !globe_enabled();
+    set_motion(!globe_enabled());
+    start_globe(h)
+}
+pub fn set_motion(enabled: bool) {
     MOTION.set(enabled);
     let _ = std::fs::write(motion_path(), if enabled { "on" } else { "off" });
-    start_globe(h)
 }
 pub unsafe fn start_globe(h: HWND) {
     KillTimer(h, GLOBE_TIMER);
@@ -239,6 +241,8 @@ unsafe fn draw_status(dc: HDC, s: &State) {
             "Нет интернета"
         } else if alerts::hot() {
             "Высокая температура CPU"
+        } else if session().failed.load(Relaxed) && config::get().mihomo.routing.grouped {
+            "Ошибка команды"
         } else if config::get().has_router() && router::mode() != router::NORMAL {
             if router::mode() == router::UNKNOWN && !config::get().demo() {
                 if router::samples().1.is_null() {
@@ -367,7 +371,35 @@ unsafe fn draw_connected(dc: HDC, s: &State, full: bool) {
         left(168, 46, 324, 12, SOFT, false, extra.trim_end_matches(')'))
     }
     let map = tcp();
-    if config::get().has_router() {
+    if config::get().mihomo.routing.grouped {
+        left(
+            16,
+            70,
+            146,
+            12,
+            BLUE,
+            true,
+            config::get().mihomo.displayed(),
+        );
+        left(
+            148,
+            70,
+            229,
+            12,
+            SOFT,
+            false,
+            &format!("TCP {}", i18n::tr(&tcp_value(map.get(&s.now), true))),
+        );
+        left(
+            230,
+            70,
+            325,
+            12,
+            TEXT,
+            true,
+            &format!("HTTPS {}", i18n::tr(&delay(s.ping))),
+        );
+    } else if config::get().has_router() {
         left(16, 70, 78, 12, SOFT, false, "TCP · ПК");
         if router::tcp_allowed() {
             left(
@@ -396,6 +428,25 @@ unsafe fn draw_connected(dc: HDC, s: &State, full: bool) {
         }
         left(154, 70, 241, 12, SOFT, false, "HTTPS · VPN");
         left(245, 68, 323, 14, TEXT, true, &delay(s.ping));
+    } else {
+        let cfg = config::get();
+        left(16, 70, 113, 12, SOFT, false, "Задержка");
+        left(86, 68, 168, 14, TEXT, true, &delay(s.ping));
+        left(
+            166,
+            70,
+            316,
+            12,
+            SOFT,
+            false,
+            if cfg.control() {
+                &cfg.mihomo.selector
+            } else {
+                "Данные Mihomo"
+            },
+        );
+    }
+    if config::get().has_router() {
         dashboard(dc);
     } else {
         live_dashboard(dc, s);
@@ -417,24 +468,6 @@ fn unknown_nodes_are_not_failures() {
     assert_eq!(distribution(&s), [2, 1, 2]);
 }
 unsafe fn live_dashboard(dc: HDC, s: &State) {
-    text(dc, 16, 70, 113, 12, SOFT, false, 0, "Задержка");
-    text(dc, 86, 68, 168, 14, TEXT, true, 0, &delay(s.ping));
-    let cfg = config::get();
-    text(
-        dc,
-        166,
-        70,
-        316,
-        12,
-        SOFT,
-        false,
-        0,
-        if cfg.control() {
-            &cfg.mihomo.selector
-        } else {
-            "Данные Mihomo"
-        },
-    );
     let counts = distribution(s);
     let colors = [MINT, 0xff9486, 0xa0adbf];
     rect(dc, 12, 102, 420, 115, 0x1b2431, 14);
@@ -447,7 +480,7 @@ unsafe fn live_dashboard(dc: HDC, s: &State) {
         TEXT,
         true,
         0,
-        &config::get().mihomo.auto_group,
+        config::get().mihomo.displayed(),
     );
     text(
         dc,

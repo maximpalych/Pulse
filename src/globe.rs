@@ -46,6 +46,29 @@ fn places() -> &'static HashMap<&'static str, Place> {
             .collect()
     })
 }
+// Use the original reference point for older profiles. The selected location
+// is purely visual; it never comes from connection metadata or a GeoIP lookup.
+pub fn client_code(code: &str) -> &'static str {
+    places().get_key_value(code).map_or(ORIGIN, |(key, _)| *key)
+}
+pub fn client_choices() -> Vec<(&'static str, String)> {
+    let mut list: Vec<_> = places()
+        .iter()
+        .map(|(&code, place)| (code, i18n::city(place.city)))
+        .collect();
+    list.sort_unstable_by(|a, b| a.1.cmp(&b.1));
+    list
+}
+pub fn client_label(code: &str) -> String {
+    let city = i18n::city(places()[client_code(code)].city);
+    format!("{}: {city}", i18n::tr("Клиент"))
+}
+fn traffic_client() -> Option<Place> {
+    let routing = &config::get().mihomo.routing;
+    routing
+        .traffic
+        .then(|| places()[client_code(&routing.client_country)])
+}
 
 #[test]
 fn globe_assets_are_complete() {
@@ -198,6 +221,7 @@ impl Image {
     }
 }
 struct Node {
+    load: routing::Load,
     place: Place,
     name: String,
     ms: u64,
@@ -223,24 +247,67 @@ impl Node {
 }
 fn nodes() -> Vec<Node> {
     let s = state();
-    let mut list: Vec<_> = s
-        .rows
-        .iter()
-        .filter_map(|(ms, n)| {
-            let place = *places().get(code(n).as_str())?;
-            Some(Node {
-                place,
-                name: clean(n).split(" (").next()?.trim().into(),
-                ms: *ms,
-                failed: s.https_failed.contains(n),
-                active: s.enabled && *n == s.now && !router::direct(),
-            })
-        })
-        .collect();
-    list.sort_by(|a, b| b.active.cmp(&a.active).then(a.name.cmp(&b.name)));
+    let flows = session().flows.lock().unwrap();
+    let mut list = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut add = |n: &str, ms: u64| {
+        let load = flows
+            .as_ref()
+            .and_then(|f| f.get(n))
+            .copied()
+            .unwrap_or_default();
+        let place = places().get(code(n).as_str()).copied();
+        if place.is_none() && load.count == 0 {
+            return;
+        }
+        list.push(Node {
+            load,
+            place: place.unwrap_or(Place {
+                city: "",
+                lat: 0.,
+                lon: 0.,
+            }),
+            name: if load.count > 0 {
+                clean(n)
+            } else {
+                clean(n)
+                    .split(" (")
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .into()
+            },
+            ms,
+            failed: s.https_failed.contains(n),
+            active: s.enabled && n == s.now && !router::direct(),
+        });
+    };
+    for (ms, name) in &s.rows {
+        if seen.insert(name) {
+            add(name, *ms)
+        }
+    }
+    if let Some(stats) = flows.as_ref() {
+        for name in stats.keys() {
+            if !seen.contains(name) {
+                add(name, 0)
+            }
+        }
+    }
+    list.sort_by(|a, b| {
+        (b.load.count > 0)
+            .cmp(&(a.load.count > 0))
+            .then(b.active.cmp(&a.active))
+            .then(a.name.cmp(&b.name))
+    });
     list
 }
-fn traffic() -> [f32; 2] {
+fn traffic(list: &[Node]) -> [f32; 2] {
+    if config::get().mihomo.routing.traffic {
+        return list.iter().fold([0., 0.], |a, n| {
+            [a[0] + n.load.mbps[0], a[1] + n.load.mbps[1]]
+        });
+    }
     router::HISTORY
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -292,16 +359,35 @@ fn overlay(
     big: bool,
     speed: [f32; 2],
     phase: [f32; 2],
+    client: Option<Place>,
 ) {
-    let (x, y, z) = cam.project(places()[ORIGIN]);
+    let multi = client.is_some();
+    let origin = client.unwrap_or_else(|| places()[ORIGIN]);
+    let (x, y, z) = cam.project(origin);
     let r = if big { 3.6 } else { 1.35 };
-    let target = list.iter().find(|n| n.active);
+    let mut tracks = HashMap::<&str, usize>::new();
     // A projected quadratic arc with endpoints fixed to the rotating surface.
-    if let Some(node) = target.filter(|_| config::get().demo() && z >= 0.) {
+    for node in list.iter().filter(|n| {
+        z >= 0.
+            && !n.place.city.is_empty()
+            && if multi {
+                n.load.count > 0
+            } else {
+                n.active && config::get().demo()
+            }
+    }) {
         let (a, b, c) = cam.project(node.place);
         let length = (x - a).hypot(y - b);
         if c >= 0. && length > 0.5 {
-            let bend = (length * 0.64).clamp(r * 3.5, cam.view.r * 0.44);
+            let track = tracks.entry(node.place.city).or_default();
+            let mut bend = (length * 0.64).clamp(r * 3.5, cam.view.r * 0.44);
+            if multi {
+                bend = (bend * 0.55 + (*track / 2) as f32 * r * 3.).min(cam.view.r * 0.75);
+                if *track % 2 == 1 {
+                    bend = -bend;
+                }
+                *track += 1;
+            }
             let point = |t: f32| {
                 let h = 4. * t * (1. - t) * bend * if a < x { -1. } else { 1. };
                 (
@@ -309,12 +395,13 @@ fn overlay(
                     y + (b - y) * t + (x - a) / length * h,
                 )
             };
-            let steps = ((length + bend * 2.) * 1.5) as usize;
+            let steps = ((length + bend.abs() * 2.) * 1.5) as usize;
             for i in 0..=steps {
                 let (px, py) = point(i as f32 / steps as f32);
                 img.dot(px, py, if big { 0.8 } else { 0.55 }, 0x9beaff, 0.61);
             }
-            if node.ms > 0 && alerts::wan() != alerts::DOWN {
+            if multi || node.ms > 0 && alerts::wan() != alerts::DOWN {
+                let speed = if multi { node.load.mbps } else { speed };
                 for j in 0..2 {
                     let count = flow(speed[j]).0;
                     for k in 0..count {
@@ -338,24 +425,48 @@ fn overlay(
             }
         }
     }
+    let mut first = HashMap::new();
+    for (i, node) in list.iter().enumerate() {
+        first.entry(node.place.city).or_insert(i);
+    }
+    if multi && z >= 0. {
+        // A server can share the client's capital. Keep its latency dot visible.
+        let radius = if first.contains_key(origin.city) {
+            r * 3.3
+        } else {
+            r * 1.9
+        };
+        img.dot(x, y, radius, BLUE, 1.);
+        img.dot(x, y, radius - r * 0.55, OCEAN, 1.);
+        img.dot(x, y, r * 0.84, TEXT, 1.);
+    }
     for (i, node) in list.iter().enumerate().rev() {
+        if node.place.city.is_empty() {
+            continue;
+        }
         let (a, b, c) = cam.project(node.place);
         if c < 0. {
             continue;
         }
         // Shared capital: retain a coloured outer band for the second probe.
-        if list[..i].iter().any(|n| n.place.city == node.place.city) {
+        if first[node.place.city] != i {
             img.dot(a, b, r * 2.7, OCEAN, 1.);
             img.dot(a, b, r * 2.45, node.color(), 1.);
             continue;
         }
-        if node.active {
-            img.dot(a, b, r * 2., TEXT, 1.);
+        if node.active || node.load.count > 0 {
+            img.dot(
+                a,
+                b,
+                r * 2.,
+                if node.load.count > 0 { BLUE } else { TEXT },
+                1.,
+            );
         }
         img.dot(a, b, r + 0.95, 0x0b2637, 1.);
         img.dot(a, b, r, node.color(), 1.);
     }
-    if config::get().demo() && z >= 0. {
+    if !multi && config::get().demo() && z >= 0. {
         img.dot(x, y, r + 1., OCEAN, 1.);
         img.dot(x, y, r, BLUE, 1.);
     }
@@ -371,14 +482,50 @@ pub fn banner(start: i32, phase: f32) -> Vec<u32> {
         false,
     );
     cam.surface(&mut img, false);
-    let speed = traffic();
-    overlay(&mut img, &cam, &nodes(), false, speed, animate(speed));
+    let list = nodes();
+    let speed = traffic(&list);
+    overlay(
+        &mut img,
+        &cam,
+        &list,
+        false,
+        speed,
+        animate(speed),
+        traffic_client(),
+    );
     img.data
 }
 
+fn client_view(client: Place, target: Place) -> View {
+    let mut v = View {
+        lon: target.lon,
+        lat: target.lat,
+        ..View::default()
+    };
+    if Camera::new(v, true).project(client).2 < 0.35 {
+        // Midpoint on the sphere, including across the antimeridian.
+        let delta = client.lon - target.lon;
+        let x = target.lat.cos() + client.lat.cos() * delta.cos();
+        let y = client.lat.cos() * delta.sin();
+        v.lon = target.lon + y.atan2(x);
+        v.lat = (target.lat.sin() + client.lat.sin()).atan2(x.hypot(y));
+    }
+    v
+}
 fn route_view() -> View {
     let mut v = View::default();
-    if let Some(target) = nodes().iter().find(|n| n.active) {
+    let list = nodes();
+    let target = list
+        .iter()
+        .find(|n| n.active && !n.place.city.is_empty())
+        .or_else(|| {
+            list.iter()
+                .find(|n| n.load.count > 0 && !n.place.city.is_empty())
+        });
+    if let Some(client) = traffic_client() {
+        return client_view(client, target.map_or(client, |n| n.place));
+    }
+    if let Some(target) = target {
         let p = target.place;
         if !config::get().demo() {
             v.lon = p.lon;
@@ -396,14 +543,14 @@ fn route_view() -> View {
 }
 fn focus(u: &mut Ui, node: Option<&Node>) {
     u.view = route_view();
-    if let Some(n) = node {
+    if let Some(n) = node.filter(|n| !n.place.city.is_empty()) {
         u.view.lon = n.place.lon;
         u.view.lat = n.place.lat;
     }
     u.cache = None;
 }
 pub fn hit(x: i32, y: i32) -> bool {
-    !router::direct() && x >= GLOBE_LEFT && (33..96).contains(&y)
+    !router::direct() && drawing::globe_hit(x, y)
 }
 pub unsafe fn enter(h: HWND) {
     pointer::reset(h);
@@ -534,7 +681,10 @@ pub unsafe fn input(h: HWND, msg: u32, wp: usize, lp: isize) -> Option<isize> {
 }
 pub unsafe fn draw(dc: HDC) {
     let list = nodes();
-    let speed = traffic();
+    let speed = traffic(&list);
+    let multi = config::get().mihomo.routing.traffic;
+    let count_connections: usize = list.iter().map(|n| n.load.count).sum();
+    let active = list.iter().filter(|n| n.load.count > 0).count();
     let phase = animate(speed);
     let current = list.iter().find(|n| n.active);
     let left = |x, y, end, size, col, b, t: &str| text(dc, x, y, end, size, col, b, 0, t);
@@ -552,7 +702,7 @@ pub unsafe fn draw(dc: HDC) {
         u.offset = u.offset.min(list.len().saturating_sub(capacity()));
         (cam, img, u.mouse, u.offset)
     });
-    overlay(&mut img, &cam, &list, true, speed, phase);
+    overlay(&mut img, &cam, &list, true, speed, phase, traffic_client());
     img.blit(dc, TOP);
     left(
         17,
@@ -570,19 +720,35 @@ pub unsafe fn draw(dc: HDC) {
     right(325, 13, 426, 14, BLUE, false, "Назад   ×");
     rect(dc, 14, 49, 416, 53, 0x1b2431, 12);
     let demo = config::get().demo();
-    let caption = current
-        .map(|n| {
-            if !demo {
-                return n.name.clone();
-            }
-            format!(
-                "{}   →   {}",
-                places()[ORIGIN].city,
-                n.place.city.replace('_', " ")
-            )
-        })
-        .unwrap_or_else(|| "Нет метки активного сервера".into());
-    left(25, 51, 324, 17, TEXT, true, &caption);
+    let caption = if multi {
+        if session().flows.lock().unwrap().is_none() {
+            i18n::tr("Нет данных /connections").into_owned()
+        } else {
+            i18n::connections_caption(active, count_connections)
+        }
+    } else {
+        current
+            .map(|n| {
+                if !demo {
+                    return n.name.clone();
+                }
+                format!(
+                    "{}   →   {}",
+                    places()[ORIGIN].city,
+                    n.place.city.replace('_', " ")
+                )
+            })
+            .unwrap_or_else(|| "Нет метки активного сервера".into())
+    };
+    left(
+        25,
+        51,
+        if multi { 416 } else { 324 },
+        17,
+        TEXT,
+        true,
+        &caption,
+    );
     right(
         326,
         55,
@@ -590,7 +756,11 @@ pub unsafe fn draw(dc: HDC) {
         15,
         current.map_or(SOFT, Node::color),
         true,
-        &current.map(Node::status).unwrap_or_default(),
+        &if multi {
+            String::new()
+        } else {
+            current.map(Node::status).unwrap_or_default()
+        },
     );
     left(
         25,
@@ -599,7 +769,16 @@ pub unsafe fn draw(dc: HDC) {
         13,
         SOFT,
         false,
-        &if demo {
+        &if multi && !list.iter().any(|n| n.load.measured) {
+            "↓ —    ↑ —".into()
+        } else if multi {
+            format!(
+                "↓ {:.2}    ↑ {:.2}  {}",
+                speed[0],
+                speed[1],
+                i18n::tr("Мбит/с")
+            )
+        } else if demo {
             format!("WAN    ↓ {:.2}    ↑ {:.2}  Мбит/с", speed[0], speed[1])
         } else {
             format!("Метки на карте   ·   {}", list.len())
@@ -608,6 +787,7 @@ pub unsafe fn draw(dc: HDC) {
     right(270, 78, 416, 13, BLUE, false, "Сбросить вид");
     let nearest = list
         .iter()
+        .filter(|n| !n.place.city.is_empty())
         .filter_map(|n| {
             let (x, y, z) = cam.project(n.place);
             let d = (x - mouse.0 as f32).hypot(y + TOP as f32 - mouse.1 as f32);
@@ -619,12 +799,18 @@ pub unsafe fn draw(dc: HDC) {
         let (x, y, _) = cam.project(n.place);
         let x = (x as i32 - 102).clamp(8, 232);
         let y = y as i32 + TOP;
-        let y = if y < 200 { y + 14 } else { y - 90 };
         let same: Vec<_> = list
             .iter()
             .filter(|a| a.place.city == n.place.city)
+            .take(10)
             .collect();
-        rect(dc, x, y, 204, 32 + same.len() as i32 * 20, 0x101822, 10);
+        let height = 32 + same.len() as i32 * 20;
+        let y = if y + 14 + height <= TOP + SIDE {
+            y + 14
+        } else {
+            (y - height - 14).max(TOP)
+        };
+        rect(dc, x, y, 204, height, 0x101822, 10);
         left(
             x + 10,
             y + 5,
@@ -632,12 +818,24 @@ pub unsafe fn draw(dc: HDC) {
             14,
             TEXT,
             true,
-            &n.place.city.replace('_', " "),
+            &i18n::city(n.place.city),
         );
         for (i, s) in same.iter().enumerate() {
             let yy = y + 26 + i as i32 * 20;
             left(x + 10, yy, x + 123, 13, SOFT, false, &s.name);
-            right(x + 123, yy, x + 194, 13, s.color(), true, &s.status());
+            if s.load.count > 0 {
+                right(
+                    x + 123,
+                    yy,
+                    x + 194,
+                    13,
+                    BLUE,
+                    true,
+                    &format!("×{}", s.load.count),
+                );
+            } else {
+                right(x + 123, yy, x + 194, 13, s.color(), true, &s.status());
+            }
         }
     } else {
         left(
@@ -672,15 +870,20 @@ pub unsafe fn draw(dc: HDC) {
         rect(dc, x, 590, 8, 8, color, 8);
         left(x + 14, 584, x + 110, 13, SOFT, false, title);
     }
-    left(
-        17,
-        610,
-        432,
-        13,
-        SOFT,
-        false,
-        "Точки по столицам. Антарктида — Южный полюс.",
-    );
+    if multi {
+        let label = client_label(&config::get().mihomo.routing.client_country);
+        left(17, 610, 432, 13, BLUE, true, &format!("◎  {label}"));
+    } else {
+        left(
+            17,
+            610,
+            432,
+            13,
+            SOFT,
+            false,
+            "Точки по столицам. Антарктида — Южный полюс.",
+        );
+    }
     left(
         17,
         631,
@@ -688,7 +891,9 @@ pub unsafe fn draw(dc: HDC) {
         13,
         SOFT,
         false,
-        if demo {
+        if multi {
+            "× соединения · ↓ приём · ↑ передача, Мбит/с"
+        } else if demo {
             "Пакеты показывают общую нагрузку WAN."
         } else {
             "Показаны только узлы с распознанным флагом."
@@ -721,21 +926,122 @@ pub unsafe fn draw(dc: HDC) {
     );
     for (i, n) in list.iter().skip(offset).take(count).enumerate() {
         let y = LIST + i as i32 * ROW;
-        if (y..y + ROW).contains(&mouse.1) || n.active {
+        if (y..y + ROW).contains(&mouse.1) || n.active || n.load.count > 0 {
             rect(dc, 10, y, 424, ROW - 1, 0x203547, 8);
         }
         rect(dc, 19, y + 10, 8, 8, n.color(), 8);
+        if n.load.count > 0 {
+            left(36, y + 4, 209, 14, TEXT, n.active, &n.name);
+            right(
+                210,
+                y + 4,
+                265,
+                13,
+                BLUE,
+                true,
+                &format!("×{}", n.load.count),
+            );
+            right(
+                266,
+                y + 4,
+                425,
+                13,
+                TEXT,
+                false,
+                &if n.load.measured {
+                    format!("↓{:.2}  ↑{:.2}", n.load.mbps[0], n.load.mbps[1])
+                } else {
+                    "↓ —  ↑ —".into()
+                },
+            );
+            continue;
+        }
         left(36, y + 4, 200, 14, TEXT, n.active, &n.name);
-        left(
-            204,
-            y + 4,
-            344,
-            14,
-            SOFT,
-            false,
-            &n.place.city.replace('_', " "),
-        );
+        left(204, y + 4, 344, 14, SOFT, false, &i18n::city(n.place.city));
         right(345, y + 4, 425, 14, n.color(), true, &n.status());
+    }
+}
+#[test]
+fn traffic_client_follows_both_cameras() {
+    let client = places()["RU"];
+    let server = |key: &str| Node {
+        place: places()[key],
+        name: key.into(),
+        ms: 24,
+        active: false,
+        failed: false,
+        load: routing::Load {
+            count: 1,
+            ..Default::default()
+        },
+    };
+    let nodes = [server("DE"), server("US")];
+    for big in [false, true] {
+        let mut previous = None;
+        for (lon, scale) in [(0.2, 1.), (0.65, 1.), (0.65, 1.25)] {
+            let cam = Camera::new(
+                View {
+                    lon,
+                    lat: 0.61,
+                    r: if big { 192. * scale } else { 49. * scale },
+                },
+                big,
+            );
+            let mut img = Image::new(
+                if big { 0 } else { GLOBE_LEFT },
+                if big { SIDE } else { BANNER_H },
+            );
+            overlay(&mut img, &cam, &nodes, big, [0.; 2], [0.; 2], Some(client));
+            let (x, y, z) = cam.project(client);
+            assert!(z > 0.);
+            let pixel = (y.round() as i32 * img.width + x.round() as i32 - img.start) as usize;
+            assert_ne!(previous, Some(pixel));
+            assert_ne!(img.data[pixel], 0);
+            previous = Some(pixel);
+        }
+    }
+    // Both servers remain in view, but a client behind the globe must not
+    // produce a marker or paths through the front hemisphere.
+    let cam = Camera::new(
+        View {
+            lon: -1.1,
+            lat: 0.,
+            ..View::default()
+        },
+        true,
+    );
+    assert!(cam.project(client).2 < 0.);
+    assert!(nodes.iter().all(|n| cam.project(n.place).2 > 0.));
+    let mut img = Image::new(0, SIDE);
+    overlay(&mut img, &cam, &nodes, true, [0.; 2], [0.; 2], Some(client));
+    for (i, pixel) in img
+        .data
+        .iter()
+        .enumerate()
+        .filter(|(_, color)| **color != 0)
+    {
+        let x = (i % WIDTH as usize) as f32;
+        let y = (i / WIDTH as usize) as f32;
+        assert!(
+            nodes.iter().any(|n| {
+                let (a, b, _) = cam.project(n.place);
+                (x - a).hypot(y - b) < 8.
+            }),
+            "unexpected pixel {pixel} at {x},{y}"
+        );
+    }
+}
+
+#[test]
+fn traffic_view_keeps_client_and_target_on_visible_hemisphere() {
+    assert_eq!(client_code(""), ORIGIN);
+    assert_eq!(client_code("unknown"), ORIGIN);
+    assert_eq!(client_code("RU"), "RU");
+    for &client in places().values() {
+        for &target in places().values() {
+            let cam = Camera::new(client_view(client, target), true);
+            assert!(cam.project(client).2 > 0. && cam.project(target).2 > 0.);
+        }
     }
 }
 #[test]
@@ -752,6 +1058,7 @@ fn globe_coordinates_and_flow() {
 #[test]
 fn latency_colors() {
     let mut n = Node {
+        load: Default::default(),
         place: places()["US"],
         name: String::new(),
         ms: 350,

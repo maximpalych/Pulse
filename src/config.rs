@@ -12,6 +12,26 @@ use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*, Syste
 pub struct Mihomo {
     pub auto_group: String,
     pub selector: String,
+    #[serde(default)]
+    pub routing: Routing,
+}
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Routing {
+    pub grouped: bool,
+    pub group: String,
+    pub allow_changes: bool,
+    pub traffic: bool,
+    pub client_country: String,
+}
+impl Mihomo {
+    pub fn displayed(&self) -> &str {
+        if self.routing.grouped && !self.routing.group.is_empty() {
+            &self.routing.group
+        } else {
+            &self.auto_group
+        }
+    }
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Intervals {
@@ -158,6 +178,7 @@ impl Default for Config {
             mihomo: Mihomo {
                 auto_group: "Auto".into(),
                 selector: "Mode".into(),
+                routing: Routing::default(),
             },
             intervals: Intervals {
                 poll_seconds: 10,
@@ -187,7 +208,13 @@ impl Config {
         !self.demo() && crate::endpoint::is_ssh(&self.url)
     }
     pub fn control(&self) -> bool {
-        self.demo() || (!self.read_only && !self.mihomo.selector.is_empty())
+        self.demo()
+            || (!self.read_only
+                && if self.mihomo.routing.grouped {
+                    self.mihomo.routing.allow_changes
+                } else {
+                    !self.mihomo.selector.is_empty()
+                })
     }
     pub fn validate(&self) -> Result<(), &'static str> {
         self.monitor.validate()?;
@@ -215,8 +242,15 @@ impl Config {
             } else if self.tcp_enabled {
                 return Err("Сначала подключите OpenWrt");
             }
-            if self.read_only && (!self.mihomo.selector.is_empty() || self.autostart) {
+            if self.read_only
+                && (!self.mihomo.selector.is_empty()
+                    || self.autostart
+                    || self.mihomo.routing.allow_changes)
+            {
                 return Err("Профиль разрешает только просмотр");
+            }
+            if !self.mihomo.routing.group.is_empty() {
+                crate::endpoint::segment(&self.mihomo.routing.group)?;
             }
             if self.mihomo.auto_group.trim().is_empty() {
                 return Err("Выберите группу");
@@ -783,6 +817,35 @@ fn encrypted_roundtrip() {
     assert_eq!(crypt(&mut b, false).unwrap(), p);
     b[0] ^= 1;
     assert!(crypt(&mut b, false).is_err());
+}
+#[test]
+fn routing_profile_is_opt_in() {
+    let m: Mihomo = serde_json::from_str(r#"{"auto_group":"Pool","selector":"Mode"}"#).unwrap();
+    assert!(!m.routing.traffic && !m.routing.grouped && !m.routing.allow_changes);
+    let old: Routing = serde_json::from_str(r#"{"grouped":true,"traffic":true}"#).unwrap();
+    assert!(old.traffic && old.client_country.is_empty());
+    let mut c = Config {
+        mode: Mode::Mihomo,
+        mihomo: m,
+        ..Default::default()
+    };
+    assert!(c.control());
+    c.mihomo.routing.grouped = true;
+    c.mihomo.routing.group = "Work".into();
+    assert!(!c.control());
+    assert_eq!(c.mihomo.displayed(), "Work");
+    c.mihomo.routing.allow_changes = true;
+    c.mihomo.routing.traffic = true;
+    c.mihomo.routing.client_country = "RU".into();
+    let mut restored: Config = serde_json::from_slice(&serde_json::to_vec(&c).unwrap()).unwrap();
+    restored.validate().unwrap();
+    assert!(restored.control() && restored.mihomo.routing.traffic);
+    assert_eq!(restored.mihomo.routing.client_country, "RU");
+    restored.read_only = true;
+    restored.mihomo.selector.clear();
+    assert!(!restored.control() && restored.validate().is_err());
+    restored.mihomo.routing.grouped = false;
+    assert_eq!(restored.mihomo.displayed(), "Pool");
 }
 #[test]
 fn isolated() {

@@ -2,6 +2,14 @@
 
 [English guide](docs/en/release.md) · [На русском](docs/ru/release.md)
 
+## Unreleased
+
+- Fixed the client marker and traffic arcs on both globes during rotation and zoom. Choose a client city in Routing.
+- Исправлена привязка точки клиента и дуг трафика к карте при вращении и масштабировании обоих глобусов. Город клиента можно выбрать на вкладке «Маршруты».
+
+- Added optional per-group Mihomo controls, independent header selection and concurrent server traffic on the globe. Existing profiles keep Auto / Manual.
+- Добавлены управление группами Mihomo, независимый выбор группы верхней панели и одновременный показ трафика серверов на глобусе. Для существующих профилей сохранён режим «Авто / Вручную».
+
 ## 1.0.8
 
 - Move the entire Windows profile from PulsePreview03 to Pulse on first launch. Rename owned startup entries where Windows has no saved startup decision.

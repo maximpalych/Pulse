@@ -17,6 +17,9 @@ pub(super) fn start(id: usize) -> std::io::Result<()> {
     lifecycle::spawn("journal", move || follow_log(id))?;
     let (tx, rx) = mpsc::channel();
     *session().control.lock().unwrap() = Some(tx);
+    if !c.demo() && c.mihomo.routing.traffic {
+        lifecycle::spawn("route traffic", move || traffic_worker(id))?;
+    }
     if c.has_router() {
         lifecycle::spawn("telemetry", move || watch(id))?;
         lifecycle::spawn("services", services::run)?;
@@ -29,6 +32,42 @@ pub(super) fn start(id: usize) -> std::io::Result<()> {
         }
     }
     lifecycle::spawn("controller", move || worker(id, rx))
+}
+
+fn traffic_worker(id: usize) {
+    use crate::routing::Sampler;
+    let mut samples = Sampler::default();
+    let visible = || unsafe { IsWindowVisible(id as HWND) != 0 };
+    while !lifecycle::stopping() {
+        let groups = state().groups.clone();
+        if !visible() || groups.is_empty() {
+            samples = Sampler::default();
+            *session().flows.lock().unwrap() = None;
+            if lifecycle::wait(Duration::from_millis(500)) {
+                break;
+            }
+            continue;
+        }
+        let result =
+            config::secret().and_then(|key| crate::mihomo::supplemental(&key, "/connections"));
+        if lifecycle::stopping() {
+            break;
+        }
+        let traffic = match result {
+            Ok(data) if visible() => Some(samples.sample(data, &groups, Instant::now())),
+            _ => {
+                samples = Sampler::default();
+                None
+            }
+        };
+        *session().flows.lock().unwrap() = traffic;
+        unsafe {
+            PostMessageW(id as HWND, WM_APP + 2, 0, 0);
+        }
+        if lifecycle::wait(Duration::from_secs(2)) {
+            break;
+        }
+    }
 }
 
 // TCP grants and the controller poll have independent schedules. Never probe
@@ -176,6 +215,7 @@ fn worker(id: usize, rx: mpsc::Receiver<Action>) {
         let force = matches!(cmd, Some(Action::Check));
         let mut joined = false;
         let success = match &cmd {
+            Some(Action::Route(change)) => crate::mihomo::switch_route(change).is_ok(),
             Some(Action::Set(name)) => data::choose(name),
             Some(Action::Check) => match data::check() {
                 Err(crate::openclash::BUSY) => {
@@ -209,6 +249,10 @@ fn worker(id: usize, rx: mpsc::Receiver<Action>) {
         let changed = router::tcp_allowed() && new.enabled && membership_changed(&state(), &new);
         if let Some(ref action) = cmd {
             let valid = match action {
+                Action::Route(change) => new
+                    .groups
+                    .get(&change.group)
+                    .is_some_and(|g| g.now == change.target),
                 Action::Set(n) if n == &config::get().mihomo.auto_group => !new.manual,
                 Action::Set(n) => new.manual && new.now == *n,
                 Action::Check => true,
@@ -358,7 +402,9 @@ impl Selection {
             return None;
         }
         let prev = self.0.replace((s.now.clone(), s.manual))?;
-        let mode = if s.manual {
+        let mode = if !s.route.is_empty() {
+            config::get().mihomo.displayed()
+        } else if s.manual {
             "вручную"
         } else {
             "авто"

@@ -47,7 +47,7 @@ pub fn choose(n: &str) -> bool {
     if c.demo() {
         return demo::choose(n);
     }
-    if !c.control() || c.mihomo.selector.is_empty() {
+    if !c.control() || c.mihomo.routing.grouped || c.mihomo.selector.is_empty() {
         return false;
     }
     config::secret()
@@ -59,28 +59,60 @@ pub fn read() -> State {
     let result = if c.demo() {
         parse(&demo::proxies(), "Auto", "Mode", None)
     } else {
-        config::secret()
-            .and_then(|key| mihomo::proxies(&c.url, &key))
-            .and_then(|v| {
-                if c.ssh() {
-                    crate::ssh_metrics::observe(&c.url, &v);
+        config::secret().and_then(|key| {
+            let mut v = mihomo::proxies(&c.url, &key)?;
+            let groups = crate::routing::groups(&v);
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let grouped = c.mihomo.routing.grouped;
+            let group = c.mihomo.displayed();
+            if grouped && crate::routing::needs_providers(&v, &groups) {
+                if let Ok(p) = mihomo::supplemental(&key, "/providers/proxies") {
+                    crate::routing::include_providers(&mut v, p);
                 }
-                let now = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs();
-                let selector = if c.control() {
-                    c.mihomo.selector.as_str()
+            }
+            let selector = if c.control() && !grouped {
+                c.mihomo.selector.as_str()
+            } else {
+                ""
+            };
+            let route = if grouped {
+                crate::routing::expand(&mut v, &groups, group)
+            } else {
+                Ok(String::new())
+            };
+            let mut result = route
+                .and_then(|route| {
+                    let mut s = parse(&v, group, selector, Some((now, c.stale_seconds)))?;
+                    s.route = route;
+                    Ok(s)
+                })
+                .unwrap_or_else(|e| State {
+                    label: e.into(),
+                    ..Default::default()
+                });
+            if grouped
+                && result.enabled
+                && (crate::routing::service(&result.now) || groups.contains_key(&result.now))
+            {
+                result.level = 2;
+                result.label = if groups
+                    .get(&result.now)
+                    .is_some_and(|g| g.kind == "LoadBalance")
+                {
+                    "Балансировка нагрузки".into()
                 } else {
-                    ""
+                    result.now.clone()
                 };
-                parse(
-                    &v,
-                    &c.mihomo.auto_group,
-                    selector,
-                    Some((now, c.stale_seconds)),
-                )
-            })
+            }
+            if c.ssh() && result.enabled {
+                crate::ssh_metrics::observe(&c.url, &result.now);
+            }
+            result.groups = groups.into();
+            Ok(result)
+        })
     };
     result.unwrap_or_else(|msg| State {
         label: msg.into(),
@@ -92,7 +124,7 @@ pub fn check() -> Result<(), &'static str> {
         demo::check()
     } else if config::get().ssh() {
         let c = config::get();
-        return crate::openclash::check(&c.url, &config::secret()?, &c.mihomo.auto_group);
+        return crate::openclash::check(&c.url, &config::secret()?, c.mihomo.displayed());
     }
     // Worker performs the actual read immediately afterwards.
     Ok(())
@@ -110,6 +142,7 @@ pub fn measure(names: Vec<String>) -> Result<std::collections::HashMap<String, u
     }
     // report returns only static diagnostics, never the URL, token or server response.
     let result = if c.ssh() {
+        // A display preference must never widen the OpenClash firewall grant.
         let raw =
             crate::ssh_tcp::targets(&c.router_url, &c.router_key, &c.mihomo.auto_group, true)?;
         serde_json::from_slice(&raw).map_err(|_| "Неверные адреса TCP")?
@@ -366,9 +399,40 @@ fn parse(
         ping,
         rows,
         total: list.len(),
+        ..Default::default()
     })
 }
 
+#[test]
+fn nested_provider_latency_and_route() {
+    use crate::routing::*;
+    use serde_json::json;
+    let mut v = json!({"proxies":{
+        "Apps":{"type":"Selector","now":"Auto","all":["Auto","Manual","DIRECT"]},
+        "Auto":{"type":"Fallback","now":"Fastest","all":["Fastest","Manual","DIRECT"]},
+        "Fastest":{"type":"URLTest","now":"b","all":["a","b"]},
+        "Manual":{"type":"Selector","now":"a","all":["a","b"]},
+        "a":{"history":[{"delay":64,"time":100}]}
+    }});
+    let map = groups(&v);
+    assert!(needs_providers(&v, &map));
+    include_providers(
+        &mut v,
+        json!({"providers":{"pool":{"vehicleType":"HTTP","proxies":[
+            {"name":"a","history":[]},{"name":"b","history":[{"time":101,"delay":42}]}
+        ]}}}),
+    );
+    assert!(!needs_providers(&v, &map));
+    assert_eq!(
+        expand(&mut v, &map, "Apps").unwrap(),
+        "Apps → Auto → Fastest → b"
+    );
+    let s = parse(&v, "Apps", "", Some((102, 60))).unwrap();
+    assert_eq!(s.now, "b");
+    assert_eq!(s.ping, 42);
+    assert_eq!(s.rows, vec![(42, "b".into()), (64, "a".into())]);
+    assert_eq!(map["Apps"].now, "Auto");
+}
 #[test]
 fn availability() {
     use serde_json::json;

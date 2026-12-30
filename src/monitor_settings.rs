@@ -23,9 +23,20 @@ const SCALE_START: i32 = 88;
 const SCALES: [u32; 6] = [80, 90, 100, 110, 125, 150];
 const END: i32 = SCALE_START + SCALES.len() as i32 - 1;
 const LIMIT: usize = 12;
+const ROUTES: i32 = 140;
+const CLASSIC: i32 = 141;
+const GROUPED: i32 = 142;
+const DISPLAY: i32 = 143;
+const ALLOW: i32 = 144;
+const TRAFFIC: i32 = 145;
+const MOTION: i32 = 146;
+const CLIENT: i32 = 147;
 
 #[derive(Default)]
 pub struct Preferences {
+    routing: config::Routing,
+    classic: String,
+    motion: bool,
     tab: i32,
     english: bool,
     light: bool,
@@ -44,7 +55,7 @@ pub fn active() -> bool {
     tab() != 0
 }
 pub fn button(id: i32) -> bool {
-    matches!(id,GENERAL..=CONNECT | MASTER..=LAST_FLAG | ADD..=END)
+    matches!(id,GENERAL..=CONNECT | MASTER..=LAST_FLAG | ADD..=END | ROUTES..=CLIENT)
 }
 
 const NUMBERS: [(&str, i32, i32, i32, u64, u64); 7] = [
@@ -65,6 +76,28 @@ pub fn controls() -> impl Iterator<Item = (i32, &'static str, i32, i32, i32, i32
         (GENERAL, "Мониторинг", 34, 51, 108, 34),
         (SITES, "Сервисы", 145, 51, 84, 34),
         (LOOK, "Оформление", 232, 51, 112, 34),
+        (ROUTES, "Маршруты", 347, 51, 129, 34),
+        (CLASSIC, "Авто / Вручную", 34, 119, 216, 40),
+        (GROUPED, "По группам", 260, 119, 216, 40),
+        (DISPLAY, "Группа", 34, 201, 442, 41),
+        (
+            ALLOW,
+            "Разрешить переключение групп Selector",
+            34,
+            252,
+            442,
+            32,
+        ),
+        (
+            TRAFFIC,
+            "Трафик и подключения всех серверов",
+            34,
+            322,
+            442,
+            32,
+        ),
+        (MOTION, "Анимация глобуса", 34, 386, 195, 32),
+        (CLIENT, "Клиент", 230, 382, 246, 40),
     ]
     .into_iter()
     .chain([
@@ -95,7 +128,7 @@ pub fn controls() -> impl Iterator<Item = (i32, &'static str, i32, i32, i32, i32
         (52, "VPN", 262, 352, 205, 32),
         (53, "Роутер", 34, 389, 198, 32),
         (54, "Сервисы", 262, 389, 205, 32),
-        (DEFAULTS, "По умолчанию", 347, 51, 129, 34),
+        (DEFAULTS, "По умолчанию", 284, 12, 129, 34),
         (CONNECT, "Подключение", 34, 467, 160, 46),
     ])
     .chain((0..12).flat_map(|i| {
@@ -170,6 +203,11 @@ pub unsafe fn tick(h: HWND) {
     }
 }
 pub unsafe fn init(h: HWND, c: &config::Config) {
+    FORM.with_borrow_mut(|f| {
+        f.preferences.routing = c.mihomo.routing.clone();
+        f.preferences.classic = c.mihomo.auto_group.clone();
+        f.preferences.motion = globe_enabled();
+    });
     let m = &c.monitor;
     let nums = [
         c.intervals.poll_seconds,
@@ -209,9 +247,16 @@ unsafe fn switch(h: HWND, next: i32) {
         f.preferences.tab = next;
         f.status.clear();
     });
-    for id in (URL..=VERIFY).chain(GENERAL..=END) {
+    for id in (URL..=VERIFY).chain(GENERAL..=END).chain(ROUTES..=CLIENT) {
         let visible = match id {
-            CLOSE | SAVE | GENERAL | SITES | CONNECT | LOOK => true,
+            CLOSE | SAVE | GENERAL | SITES | CONNECT | LOOK | ROUTES => true,
+            ALLOW => {
+                next == ROUTES
+                    && FORM.with_borrow(|f| f.preferences.routing.grouped)
+                    && !config::get().read_only
+            }
+            CLASSIC..=MOTION => next == ROUTES,
+            CLIENT => next == ROUTES && FORM.with_borrow(|f| f.preferences.routing.traffic),
             RU..=END => next == LOOK,
             FIRST_NUMBER..=LAST_FLAG => next == GENERAL,
             NAME..=DEFAULTS => next == SITES,
@@ -227,7 +272,7 @@ unsafe fn switch(h: HWND, next: i32) {
         }
     }
     SetFocus(GetDlgItem(h, next));
-    for id in [GENERAL, SITES, LOOK] {
+    for id in [GENERAL, SITES, LOOK, ROUTES] {
         InvalidateRect(GetDlgItem(h, id), null(), 0);
     }
     InvalidateRect(h, null(), 0);
@@ -277,6 +322,57 @@ pub unsafe fn paint(dc: HDC) {
             "RAM — свободно, диск — занято, задержка меняет цвет.",
         );
         SCALE.rect(dc, 34, 298, 442, 1, LINE, 0);
+    } else if tab() == ROUTES {
+        label(
+            dc,
+            34,
+            93,
+            476,
+            15,
+            TEXT,
+            true,
+            0,
+            "Управление маршрутизацией",
+        );
+        label(
+            dc,
+            34,
+            174,
+            476,
+            14,
+            SOFT,
+            false,
+            0,
+            "Группа верхней панели и глобуса",
+        );
+        if !FORM.with_borrow(|f| f.preferences.routing.grouped) {
+            label(
+                dc,
+                34,
+                261,
+                476,
+                13,
+                SOFT,
+                false,
+                0,
+                "Селектор и права задаются в разделе «Подключение».",
+            );
+        } else if config::get().read_only {
+            label(dc, 34, 261, 476, 13, SOFT, false, 0, "Только просмотр");
+        }
+        SCALE.rect(dc, 34, 289, 442, 1, LINE, 0);
+        label(dc, 34, 296, 476, 15, TEXT, true, 0, "Глобус");
+        label(
+            dc,
+            34,
+            356,
+            476,
+            13,
+            SOFT,
+            false,
+            0,
+            "Опрос /connections только при открытой панели.",
+        );
     } else if tab() == LOOK {
         for (y, caption) in [
             (109, "Язык интерфейса"),
@@ -378,7 +474,7 @@ pub unsafe fn paint(dc: HDC) {
             } else {
                 "Для своего сайта заполните оба поля и нажмите «Добавить»."
             }
-        } else if f.preferences.tab == LOOK {
+        } else if f.preferences.tab == LOOK || f.preferences.tab == ROUTES {
             "После сохранения Pulse перезапустится."
         } else if !f.preferences.flags[0] {
             "Уведомления отключены. Запись в журнал продолжается."
@@ -395,10 +491,67 @@ pub unsafe fn paint(dc: HDC) {
 }
 
 pub unsafe fn draw(dc: HDC, id: i32, width: i32, height: i32, focus: bool, title: &str) {
-    if (MASTER..=LAST_FLAG).contains(&id) {
-        let flags = FORM.with_borrow(|f| f.preferences.flags);
-        let on = flags[(id - MASTER) as usize];
-        let dim = id != MASTER && !flags[0];
+    if matches!(id, CLASSIC..=DISPLAY | CLIENT) {
+        let (grouped, name) = FORM.with_borrow(|f| {
+            let p = &f.preferences;
+            (
+                p.routing.grouped,
+                if id == CLIENT {
+                    globe::client_label(&p.routing.client_country)
+                } else if p.routing.grouped && !p.routing.group.is_empty() {
+                    p.routing.group.clone()
+                } else {
+                    p.classic.clone()
+                },
+            )
+        });
+        let on = matches!(id, CLASSIC | GROUPED) && (id == GROUPED) == grouped;
+        SCALE.rect(
+            dc,
+            0,
+            0,
+            width - 1,
+            height - 1,
+            if focus || on { GREEN } else { LINE },
+            12,
+        );
+        SCALE.rect(
+            dc,
+            1,
+            1,
+            width - 3,
+            height - 3,
+            if on { 0x203b39 } else { CARD },
+            11,
+        );
+        if matches!(id, DISPLAY | CLIENT) {
+            label(dc, 13, 9, width - 36, 15, TEXT, true, 0, &name);
+            label(dc, width - 32, 9, width, 15, GREEN, false, DT_CENTER, "▾");
+        } else {
+            label(
+                dc,
+                0,
+                9,
+                width,
+                15,
+                if on { GREEN } else { SOFT },
+                true,
+                DT_CENTER,
+                title,
+            )
+        }
+        return;
+    }
+    if matches!(id, MASTER..=LAST_FLAG|ALLOW..=MOTION) {
+        let (on, dim) = FORM.with_borrow(|f| {
+            let p = &f.preferences;
+            match id {
+                ALLOW => (p.routing.allow_changes, false),
+                TRAFFIC => (p.routing.traffic, false),
+                MOTION => (p.motion, false),
+                _ => (p.flags[(id - MASTER) as usize], id != MASTER && !p.flags[0]),
+            }
+        });
         let fill = if !on {
             0x39404a
         } else if dim {
@@ -589,6 +742,29 @@ pub unsafe fn draw(dc: HDC, id: i32, width: i32, height: i32, focus: bool, title
 
 unsafe fn save(h: HWND) {
     let mut cfg = config::get().clone();
+    let (mut routing, classic, motion) = FORM.with_borrow(|f| {
+        (
+            f.preferences.routing.clone(),
+            f.preferences.classic.clone(),
+            f.preferences.motion,
+        )
+    });
+    if !routing.grouped {
+        routing.allow_changes = false;
+        if classic != cfg.mihomo.auto_group {
+            let groups = crate::state().groups.clone();
+            if !compatible(&groups, &classic) {
+                switch(h, ROUTES);
+                status(h, "Селектор не подходит для выбранной группы.", RED);
+                return;
+            }
+            cfg.mihomo.auto_group = classic;
+            cfg.tcp_enabled = false;
+        }
+    } else if routing.group.is_empty() {
+        routing.group = classic;
+    }
+    cfg.mihomo.routing = routing;
     let mut nums = [0; 7];
     for (i, &(name, _, _, _, lo, hi)) in NUMBERS.iter().enumerate() {
         let id = FIRST_NUMBER + i as i32;
@@ -649,14 +825,144 @@ unsafe fn save(h: HWND) {
         status(h, e, RED);
         return;
     }
+    let changed_motion = motion != globe_enabled();
+    if changed_motion {
+        crate::panel::set_motion(motion);
+    }
     if let Err(e) = config::secret().and_then(|secret| crate::apply_settings(cfg, secret)) {
+        if changed_motion {
+            crate::panel::set_motion(!motion);
+        }
         status(h, e, RED);
     }
 }
 
+fn compatible(groups: &routing::Groups, name: &str) -> bool {
+    let selector = &config::get().mihomo.selector;
+    groups.get(name).is_some_and(|group| {
+        selector.is_empty()
+            || groups.get(selector).is_some_and(|s| {
+                s.kind == "Selector"
+                    && (selector == name
+                        || (s.choices.iter().any(|n| n == name)
+                            && group.choices.iter().all(|n| s.choices.contains(n))))
+            })
+    })
+}
+unsafe fn client_menu(h: HWND) {
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    let current = FORM.with_borrow(|f| globe::client_code(&f.preferences.routing.client_country));
+    let choices = globe::client_choices();
+    for (i, (code, city)) in choices.iter().enumerate() {
+        let flags = if *code == current {
+            MF_CHECKED
+        } else {
+            MF_STRING
+        };
+        AppendMenuW(menu, flags, i + 1, w(&format!("{city}\t{code}")).as_ptr());
+    }
+    let button = GetDlgItem(h, CLIENT);
+    let mut r = zeroed();
+    GetWindowRect(button, &mut r);
+    let choice = TrackPopupMenu(menu, TPM_RETURNCMD, r.left, r.bottom, 0, h, null());
+    DestroyMenu(menu);
+    if choice > 0 {
+        if let Some((code, _)) = choices.get(choice as usize - 1) {
+            FORM.with_borrow_mut(|f| {
+                f.preferences.routing.client_country = (*code).into();
+                f.preferences.dirty = true;
+            });
+            InvalidateRect(button, null(), 0);
+        }
+    }
+}
+unsafe fn display_menu(h: HWND) {
+    let groups = crate::state().groups.clone();
+    if groups.is_empty() {
+        status(h, "Сначала обновите данные Mihomo", RED);
+        return;
+    }
+    let (grouped, current) = FORM.with_borrow(|f| {
+        let p = &f.preferences;
+        (
+            p.routing.grouped,
+            if p.routing.grouped && !p.routing.group.is_empty() {
+                p.routing.group.clone()
+            } else {
+                p.classic.clone()
+            },
+        )
+    });
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+    for (i, (name, g)) in groups.iter().enumerate() {
+        let mut flags = MF_STRING;
+        if *name == current {
+            flags |= MF_CHECKED
+        }
+        if !grouped && !compatible(&groups, name) {
+            flags |= MF_GRAYED
+        }
+        AppendMenuW(
+            menu,
+            flags,
+            i + 1,
+            w(&format!(
+                "{}  ·  {}  ({})",
+                name.replace('&', "&&"),
+                g.kind,
+                g.choices.len()
+            ))
+            .as_ptr(),
+        );
+    }
+    let mut r = zeroed();
+    GetWindowRect(GetDlgItem(h, DISPLAY), &mut r);
+    let choice = TrackPopupMenu(menu, TPM_RETURNCMD, r.left, r.bottom, 0, h, null());
+    DestroyMenu(menu);
+    if choice > 0 {
+        if let Some(name) = groups.keys().nth(choice as usize - 1) {
+            FORM.with_borrow_mut(|f| {
+                let p = &mut f.preferences;
+                if grouped {
+                    p.routing.group = name.clone()
+                } else {
+                    p.classic = name.clone()
+                }
+                p.dirty = true;
+            });
+            InvalidateRect(GetDlgItem(h, DISPLAY), null(), 0);
+        }
+    }
+}
 pub unsafe fn command(h: HWND, id: i32, code: usize) {
     match id {
-        GENERAL | SITES | LOOK => switch(h, id),
+        GENERAL | SITES | LOOK | ROUTES => switch(h, id),
+        DISPLAY => display_menu(h),
+        CLIENT => client_menu(h),
+        CLASSIC | GROUPED | ALLOW..=MOTION => {
+            FORM.with_borrow_mut(|f| {
+                let p = &mut f.preferences;
+                match id {
+                    CLASSIC | GROUPED => p.routing.grouped = id == GROUPED,
+                    ALLOW if !config::get().read_only => p.routing.allow_changes ^= true,
+                    TRAFFIC => p.routing.traffic ^= true,
+                    MOTION => p.motion ^= true,
+                    _ => return,
+                }
+                p.dirty = true;
+            });
+            switch(h, ROUTES);
+            SetFocus(GetDlgItem(h, id));
+            for n in CLASSIC..=MOTION {
+                InvalidateRect(GetDlgItem(h, n), null(), 0);
+            }
+        }
         RU..=END => {
             FORM.with_borrow_mut(|f| {
                 match id {
@@ -686,7 +992,7 @@ pub unsafe fn command(h: HWND, id: i32, code: usize) {
                 return;
             }
             FORM.with_borrow_mut(|f| f.preferences = Preferences::default());
-            for n in GENERAL..=END {
+            for n in (GENERAL..=END).chain(ROUTES..=CLIENT) {
                 ShowWindow(GetDlgItem(h, n), SW_HIDE);
             }
             page(h, false);
@@ -926,9 +1232,13 @@ fn appearance_controls_fit_and_match_saved_scales() {
     for (id, title, x, y, w, h) in controls() {
         assert!(ids.insert(id), "duplicate control {id}");
         assert!(x >= 0 && y >= 0 && x + w <= W && y + h <= H);
-        if matches!(id, GENERAL | SITES | LOOK | DEFAULTS) {
+        if matches!(id, GENERAL | SITES | LOOK | ROUTES) {
+            assert_eq!(y, 51);
             assert!(x >= last_tab_end);
             last_tab_end = x + w;
+        }
+        if id == DEFAULTS {
+            assert!(y + h < 51 && x + w < 463)
         }
         if (SCALE_START..=END).contains(&id) {
             assert!(button(id));

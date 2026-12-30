@@ -1,6 +1,79 @@
 //! Translate only at the UI boundary. Keep configuration and journal keys stable.
 use std::borrow::Cow;
 
+// Keep map labels separate from translations of user-supplied node names.
+pub fn city(name: &str) -> String {
+    if !crate::config::get().appearance.english {
+        return name.replace('_', " ");
+    }
+    match name {
+        "Москва" => "Moscow",
+        "Берлин" => "Berlin",
+        "Таллин" => "Tallinn",
+        "Никосия" => "Nicosia",
+        "Южный_полюс" => "South Pole",
+        "Токио" => "Tokyo",
+        "Вильнюс" => "Vilnius",
+        "Вашингтон" => "Washington",
+        "Анкара" => "Ankara",
+        "Берн" => "Bern",
+        "Ереван" => "Yerevan",
+        "Рим" => "Rome",
+        "Варшава" => "Warsaw",
+        "Душанбе" => "Dushanbe",
+        "Род-Таун" => "Road Town",
+        "Прага" => "Prague",
+        "Париж" => "Paris",
+        "Каир" => "Cairo",
+        "Минск" => "Minsk",
+        "Вена" => "Vienna",
+        "Ханой" => "Hanoi",
+        "Абу-Даби" => "Abu Dhabi",
+        "Стокгольм" => "Stockholm",
+        "Пекин" => "Beijing",
+        "Лондон" => "London",
+        "Киев" => "Kyiv",
+        "Рейкьявик" => "Reykjavik",
+        "Тирана" => "Tirana",
+        "Лиссабон" => "Lisbon",
+        "Амстердам" => "Amsterdam",
+        "Оттава" => "Ottawa",
+        "Хельсинки" => "Helsinki",
+        "Мадрид" => "Madrid",
+        "Осло" => "Oslo",
+        "Копенгаген" => "Copenhagen",
+        "Рига" => "Riga",
+        "Тбилиси" => "Tbilisi",
+        "Астана" => "Astana",
+        "Брюссель" => "Brussels",
+        "Бухарест" => "Bucharest",
+        "Сингапур" => "Singapore",
+        "Сеул" => "Seoul",
+        "София" => "Sofia",
+        "Будапешт" => "Budapest",
+        "Бразилиа" => "Brasilia",
+        "Канберра" => "Canberra",
+        "Нью-Дели" => "New Delhi",
+        "Дублин" => "Dublin",
+        "Кишинёв" => "Chisinau",
+        "Белград" => "Belgrade",
+        "Ташкент" => "Tashkent",
+        "Баку" => "Baku",
+        "Братислава" => "Bratislava",
+        "Афины" => "Athens",
+        _ => name,
+    }
+    .into()
+}
+
+pub fn connections_caption(active: usize, count: usize) -> String {
+    if crate::config::get().appearance.english {
+        format!("Servers: {active} · Connections: {count}")
+    } else {
+        format!("Серверов: {active} · Соединений: {count}")
+    }
+}
+
 pub fn tr(s: &str) -> Cow<'_, str> {
     if crate::config::get().appearance.english {
         english(s)
@@ -11,6 +84,28 @@ pub fn tr(s: &str) -> Cow<'_, str> {
 
 fn literal(s: &str) -> Option<&'static str> {
     Some(match s {
+    "Маршруты" => "Routing",
+    "Маршруты  ▾" => "Routes  ▾",
+    "Группы · просмотр  ▾" => "Groups · view  ▾",
+    "Авто / Вручную" => "Auto / Manual",
+    "По группам" => "By group",
+    "Управление маршрутизацией" => "Routing mode",
+    "Управление в режиме «Авто / Вручную»" => "Control in Auto / Manual mode",
+    "Права для групп задаются на вкладке «Маршруты»." => "Set group permissions on the Routing tab.",
+    "Группа верхней панели и глобуса" => "Group for the header and globe",
+    "Разрешить переключение групп Selector" => "Allow changes to Selector groups",
+    "Трафик и подключения всех серверов" => "Traffic and connections for all servers",
+    "Анимация глобуса" => "Animate the globe",
+    "Клиент" => "Client",
+    "Опрос /connections только при открытой панели." => "Poll /connections only while the panel is open.",
+    "Селектор и права задаются в разделе «Подключение»." => "Set the selector and permissions in Connection.",
+    "Глобус" => "Globe",
+    "Сначала обновите данные Mihomo" => "Refresh Mihomo first",
+    "Нет данных /connections" => "No /connections data",
+    "× соединения · ↓ приём · ↑ передача, Мбит/с" => "× connections · ↓ download · ↑ upload, Mbps",
+    "Группа и направление трафика" => "Group and traffic destination",
+    "Изменить маршрут группы для всех устройств?" => "Change this group's route for all devices?",
+    "Балансировка нагрузки" => "Load balancing",
     "Проверьте интерфейсы WAN и LAN в OpenWrt."=>"Check WAN and LAN interfaces in OpenWrt.",
     "Для замера Pulse открывает доступ на 25 секунд." => "Pulse enables access for 25 seconds per test.",
     "Только готовые зашифрованные архивы с роутера." => "Only existing encrypted archives from the router.",
