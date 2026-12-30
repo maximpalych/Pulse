@@ -2,6 +2,14 @@
 
 [English guide](docs/en/release.md) · [На русском](docs/ru/release.md)
 
+## Unreleased
+
+- Generate and renew HTTPS certificates locally or import a private root CA for a specific Mihomo URL. Windows trust remains the default.
+- Добавлены выпуск и перевыпуск HTTPS-сертификатов на ПК и импорт собственного корневого CA для конкретного адреса Mihomo. По умолчанию сертификаты проверяет Windows.
+
+- Add optional read-only RouterOS 7 telemetry over SSH with an independent Mihomo API connection.
+- Добавлена необязательная телеметрия RouterOS 7 по SSH с отдельным подключением к API Mihomo.
+
 ## 1.0.8
 
 - Move the entire Windows profile from PulsePreview03 to Pulse on first launch. Rename owned startup entries where Windows has no saved startup decision.

@@ -7,12 +7,19 @@ description="Windows tray monitor for Mihomo and optional OpenWrt telemetry"
 publish=false
 edition="2021"
 [dependencies]
+rcgen = { version = "0.14.12", features = ["zeroize", "x509-parser"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3.6.1", default-features = false, features = ["rustls-no-provider"] }
+time = "0.3"
+x509-parser = "0.18"
+pem = "4"
+zeroize = "1"
 socket2 = "0.6.7"
 sha2 = { version = "0.11.3", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json="1"
-windows-sys={version="0.61",features=["Win32_Networking_WinHttp","Win32_System_Registry","Win32_Security_Cryptography","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Controls","Win32_UI_Controls_Dialogs","Win32_Storage_FileSystem","Win32_System_Time","Win32_System_SystemInformation","Win32_Foundation","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_Graphics_Gdi","Win32_Graphics_GdiPlus","Win32_System_Threading","Win32_Security","Win32_UI_HiDpi"]}
-russh = { version = "0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm"] }
+windows-sys={version="0.61",features=["Win32_Networking_WinHttp","Win32_System_Registry","Win32_Security_Cryptography","Win32_Security_Authorization","Win32_UI_Input_KeyboardAndMouse","Win32_UI_Controls","Win32_UI_Controls_Dialogs","Win32_Storage_FileSystem","Win32_System_Time","Win32_System_SystemInformation","Win32_Foundation","Win32_System_LibraryLoader","Win32_UI_WindowsAndMessaging","Win32_UI_Shell","Win32_Graphics_Gdi","Win32_Graphics_GdiPlus","Win32_System_Threading","Win32_Security","Win32_UI_HiDpi"]}
+russh = { version = "0.67.1", default-features = false, features = ["ring", "cipher-aes-gcm", "key-rsa", "cipher-aes-ctr"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "net", "sync"] }
 [profile.release]
 strip=true

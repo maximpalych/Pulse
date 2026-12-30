@@ -6,6 +6,12 @@ Use GitHub's private vulnerability reporting option if available. Otherwise ask 
 
 Review [access and storage](docs/en/security.md) · [Защита данных](docs/ru/security.md)
 
+## Local HTTPS / Локальный HTTPS
+
+The [certificate wizard](docs/en/https.md) writes an unencrypted `mihomo.key` in a new private folder. Use a secure channel to deploy it and delete the PC copy. Keep the optional DPAPI-protected CA key on the issuing PC. A compromised Windows account can use it. Never share exports in bug reports. Private CA mode verifies the certificate chain, dates and host without online revocation checks.
+
+[Мастер сертификатов](docs/ru/https.md) создаёт незашифрованный `mihomo.key` в отдельной закрытой папке. Переносите ключ по защищённому каналу и удалите копию на ПК. Сохранённый по выбору пользователя ключ CA защищён DPAPI, но доступен программам с правами этого пользователя. Не прикладывайте экспорт к отчётам. В режиме частного CA проверяются цепочка, сроки и имя узла, без сетевой проверки отзыва.
+
 ## SSH mode
 
 A private router IP selects a privileged SSH session. Only use this with a trusted router and Windows account. The profile stores the SSH password using current-user DPAPI. The first connection requires confirmation of the host key before authentication. Later mismatches fail closed. For an intentional key rotation, verify the new fingerprint out of band and remove the corresponding ssh-IP.pin under the profile directory before connecting again. An SSH root login has administrator rights even when the interface is in read-only mode. The controller credential is read on the router. TCP probes are off by default. When explicitly enabled, each measurement temporarily permits direct traffic from the SSH client IPv4 and MAC on the LAN bridge to the selected servers and ports, using the configured probe TTL. The set elements expire after 25 seconds. This is limited by address and TTL, not process identity. Encrypted archive sync is a separate opt-in and acknowledges the latest verified copy on the router. Acknowledgments are shared across PCs.

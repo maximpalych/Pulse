@@ -8,6 +8,13 @@ The Cargo archives of [delegate](https://github.com/kobzol/rust-delegate), [page
 
 | Package | Version | SPDX | Notices |
 | --- | --- | --- | --- |
+| crypto-bigint | 0.7.12 | Apache-2.0 OR MIT | 1 |
+| crypto-primes | 0.7.2 | Apache-2.0 OR MIT | 1 |
+| hmac | 0.13.0 | MIT OR Apache-2.0 | 1 |
+| pkcs1 | 0.8.0 | Apache-2.0 OR MIT | 1 |
+| rsa | 0.10.0 | MIT OR Apache-2.0 | 1 |
+| serdect | 0.4.3 | Apache-2.0 OR MIT | 1 |
+| sha1 | 0.11.0 | MIT OR Apache-2.0 | 1 |
 | aead | 0.6.1 | MIT OR Apache-2.0 | 1,2 |
 | aes | 0.9.4 | MIT OR Apache-2.0 | 1,3 |
 | aes-gcm | 0.11.1 | Apache-2.0 OR MIT | 1,4 |
@@ -123,6 +130,59 @@ The Cargo archives of [delegate](https://github.com/kobzol/rust-delegate), [page
 | windows-threading | 0.2.1 | MIT OR Apache-2.0 | 76,77 |
 | zeroize | 1.9.2 | Apache-2.0 OR MIT | 17,42 |
 | zmij | 1.0.23 | MIT | 25 |
+
+### Additional HTTPS dependencies
+
+The following packages use the Apache-2.0 option (Notice 1):
+
+asn1-rs 0.7.2, asn1-rs-derive 0.6.0, asn1-rs-impl 0.2.0, base64 0.23.1,
+bit-vec 0.9.1, der-parser 10.0.0, deranged 0.5.9, displaydoc 0.2.7,
+http 1.6.0, httparse 1.10.1, lazy_static 1.5.1, minimal-lexical 0.2.1,
+num-bigint 0.4.8, num-conv 0.2.2, num-integer 0.1.47, oid-registry 0.8.1,
+percent-encoding 2.3.2, powerfmt 0.2.1, rcgen 0.14.12, rusticata-macros 4.1.0,
+rustls 0.23.49, rustls-pki-types 1.16.0, time 0.3.55, time-core 0.1.9,
+time-macros 0.2.32, ureq 3.6.1, ureq-proto 0.7.3, utf8-zero 0.8.1,
+x509-parser 0.18.1, yasna 0.6.0.
+
+MIT license:
+
+- nom 7.1.3: Copyright (c) 2014-2019 Geoffroy Couprie
+- pem 4.0.1: Copyright (c) 2016 Jonathan Creekmore
+- synstructure 0.13.2: Copyright 2016 Nika Layzell
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+rustls-webpki 0.103.17 (ISC)
+
+Copyright 2015 Brian Smith.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHORS DISCLAIM ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHORS BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 
 ### Notice 1
 

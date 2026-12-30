@@ -15,7 +15,7 @@ pub const INTERNET: usize = 8;
 pub const STABILITY: usize = 16;
 static FEATURES: AtomicUsize = AtomicUsize::new(FAILOPEN | INTERNET);
 pub fn supports(feature: usize) -> bool {
-    FEATURES.load(Relaxed) & feature != 0
+    config::get().routeros.is_none() && FEATURES.load(Relaxed) & feature != 0
 }
 pub fn tcp_allowed() -> bool {
     let c = config::get();
