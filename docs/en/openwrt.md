@@ -8,7 +8,7 @@ For OpenClash routers with trusted root access, start with [built-in SSH](ssh.md
 
 1. Confirm CGI support, Lua 5.1 at `/usr/bin/lua`, `luci.jsonc` and `nixio.fs`. Copy `openwrt/pulse-monitor` from the OpenWrt ZIP to `/www/cgi-bin/pulse-monitor` with LF line endings and mode 755.
 2. Generate a separate key with `openssl rand -hex 32`. Save the single line in `/etc/pulse-monitor.key` with mode 600, readable by the CGI account. Keep it outside the web root.
-3. After connecting to Mihomo, select **+ OpenWrt**. Enter the base URL, e.g. `https://router.example.org`, with a trusted certificate and the adapter key. Omit the CGI path.
+3. After connecting to Mihomo, select **+ Router** and leave OpenWrt selected. Enter the base URL, e.g. `https://router.example.org`, with a trusted certificate and the adapter key. Omit the CGI path.
 4. Choose different WAN and LAN devices from `/sys/class/net`. Select **Check**, then **Save**. Allow two polls for traffic rates. Confirm interface choices on multi-WAN systems.
 
 ## Optional CGI v2

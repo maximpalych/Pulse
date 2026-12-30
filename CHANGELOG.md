@@ -2,6 +2,20 @@
 
 [English guide](docs/en/release.md) · [На русском](docs/ru/release.md)
 
+## Unreleased
+
+- Added four-part IPv4 entry and a local SSH key picker. The MikroTik wizard checks permissions before issuance and retries network failures during startup. The API key is optional for the HTTPS check.
+- Добавлены ввод IPv4 по октетам и выбор файла SSH-ключа. Мастер MikroTik проверяет права до выпуска и повторяет запросы при сетевых ошибках во время запуска. Для проверки HTTPS ключ API необязателен.
+
+- Optional one-time MikroTik HTTPS provisioning over SSH/SFTP, with a configuration backup and API verification. Added manual container mount instructions.
+- Добавлены разовая настройка HTTPS на MikroTik через SSH/SFTP, резервная копия YAML, проверка API и инструкция по монтированию сертификатов.
+
+- Generate and renew HTTPS certificates locally or import a private root CA for a specific Mihomo URL. Windows trust remains the default.
+- Добавлены выпуск и перевыпуск HTTPS-сертификатов на ПК и импорт собственного корневого CA для конкретного адреса Mihomo. По умолчанию сертификаты проверяет Windows.
+
+- Add optional read-only RouterOS 7 telemetry over SSH with an independent Mihomo API connection.
+- Добавлена необязательная телеметрия RouterOS 7 по SSH с отдельным подключением к API Mihomo.
+
 ## 1.0.8
 
 - Move the entire Windows profile from PulsePreview03 to Pulse on first launch. Rename owned startup entries where Windows has no saved startup decision.

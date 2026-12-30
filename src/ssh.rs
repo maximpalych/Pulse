@@ -1,4 +1,4 @@
-//! OpenWrt transport. No local listener, command interpreter on Windows or forwarded ports.
+//! Shared SSH transport. Separate host pins and credentials per backend.
 use crate::endpoint::address;
 use russh::{client, keys::PublicKeyOrCertificate, ChannelMsg};
 use std::{
@@ -47,16 +47,55 @@ impl client::Handler for Verify {
         Ok(self.pin.as_ref() == Some(&actual))
     }
 }
-fn file(ip: Ipv4Addr) -> std::path::PathBuf {
-    crate::config::root().join(format!("ssh-{ip}.pin"))
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Target {
+    ip: Ipv4Addr,
+    port: u16,
+    routeros: bool,
+}
+impl Target {
+    fn openwrt(url: &str) -> Result<Self> {
+        Ok(Self {
+            ip: address(url).ok_or(LOST)?,
+            port: 22,
+            routeros: false,
+        })
+    }
+    fn routeros(c: &crate::config::SshKeyLogin) -> Result<Self> {
+        c.validate()?;
+        Ok(Self {
+            ip: address(&c.host).ok_or(LOST)?,
+            port: c.port,
+            routeros: true,
+        })
+    }
+    fn file(self) -> std::path::PathBuf {
+        crate::config::root().join(if self.routeros {
+            format!("routeros-{}-{}.pin", self.ip, self.port)
+        } else {
+            format!("ssh-{}.pin", self.ip)
+        })
+    }
 }
 async fn connect(
-    ip: Ipv4Addr,
+    target: Target,
     pin: Option<String>,
     seen: Arc<Mutex<String>>,
 ) -> Result<client::Handle<Verify>> {
     let expected = pin.clone();
     let mut cfg = client::Config::default();
+    // Keep the original Ed25519 / AEAD offer for OpenWrt. RouterOS may also
+    // negotiate RSA-SHA2 and AES-CTR. Never offer the legacy ssh-rsa signature.
+    cfg.preferred.key.to_mut().retain(|alg| match alg {
+        russh::keys::ssh_key::Algorithm::Rsa { hash } => target.routeros && hash.is_some(),
+        _ => true,
+    });
+    if !target.routeros {
+        cfg.preferred.cipher = std::borrow::Cow::Borrowed(&[
+            russh::cipher::CHACHA20_POLY1305,
+            russh::cipher::AES_256_GCM,
+        ]);
+    }
     cfg.keepalive_interval = Some(Duration::from_secs(8));
     cfg.keepalive_max = 2;
     cfg.inactivity_timeout = Some(Duration::from_secs(90));
@@ -64,7 +103,7 @@ async fn connect(
         Duration::from_secs(6),
         client::connect(
             Arc::new(cfg),
-            (ip, 22),
+            (target.ip, target.port),
             Verify {
                 pin,
                 seen: seen.clone(),
@@ -84,19 +123,26 @@ async fn connect(
 }
 // A first connection only reads the fingerprint. No credentials are sent until the user accepts.
 pub fn trust(url: &str) -> Result<()> {
-    let ip = address(url).ok_or(LOST)?;
-    let path = file(ip);
+    trust_target(Target::openwrt(url)?)
+}
+pub fn trust_routeros(c: &crate::config::SshKeyLogin) -> Result<()> {
+    trust_target(Target::routeros(c)?)
+}
+fn trust_target(target: Target) -> Result<()> {
+    let path = target.file();
     if path.exists() {
         return Ok(());
     }
     let seen = Arc::new(Mutex::new(String::new()));
-    let _ = runtime()?.block_on(connect(ip, None, seen.clone()));
+    let _ = runtime()?.block_on(connect(target, None, seen.clone()));
     let pin = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
     if pin.is_empty() {
         return Err(LOST);
     }
     let msg = format!(
-        "{ip}\n\n{pin}\n\n{}",
+        "{}:{}\n\n{pin}\n\n{}",
+        target.ip,
+        target.port,
         crate::i18n::tr("Сверьте отпечаток SSH с ключом роутера. Доверять этому ключу?")
     );
     // SAFETY: synchronous, unowned prompt. Both strings outlive MessageBoxW.
@@ -132,15 +178,20 @@ impl Drop for Pending<'_> {
 }
 struct Session {
     healthy: AtomicBool,
-    ip: Ipv4Addr,
+    target: Target,
     pin: String,
-    credential: String,
+    credential: Credential,
     handle: client::Handle<Verify>,
 }
 #[cfg(test)]
 pub(crate) fn drop_test_session(url: &str, key: &str) {
     let rt = runtime().unwrap();
-    let old = rt.block_on(session(address(url).unwrap(), key)).unwrap();
+    let old = rt
+        .block_on(session(
+            Target::openwrt(url).unwrap(),
+            Credential::Password(key.into()),
+        ))
+        .unwrap();
     rt.block_on(async {
         old.handle
             .disconnect(russh::Disconnect::ByApplication, "test", "")
@@ -176,45 +227,112 @@ fn read_pin(path: &std::path::Path) -> Result<String> {
     String::from_utf8(bytes.to_vec()).map_err(|_| CHANGED)
 }
 
-async fn session(ip: Ipv4Addr, password: &str) -> Result<Arc<Session>> {
+#[derive(PartialEq, Eq)]
+enum Credential {
+    Password(String),
+    Key {
+        user: String,
+        filename: String,
+        digest: [u8; 32],
+    },
+}
+const BAD_KEY: &str = "Проверьте файл SSH-ключа";
+fn read_key(filename: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut path = std::path::PathBuf::from(filename);
+    if !path.is_absolute() {
+        path = std::path::PathBuf::from(std::env::var_os("USERPROFILE").ok_or(BAD_KEY)?)
+            .join(".ssh")
+            .join(path);
+    }
+    let _locks = crate::update::local_dirs(path.parent().ok_or(BAD_KEY)?).ok_or(BAD_KEY)?;
+    let (mut file, len) = crate::update::regular(&path).ok_or(BAD_KEY)?;
+    if !(1..=65536).contains(&len) {
+        return Err(BAD_KEY);
+    }
+    let mut buffer = vec![0; len as usize];
+    file.read_exact(&mut buffer).map_err(|_| BAD_KEY)?;
+    Ok(buffer)
+}
+async fn session(target: Target, credential: Credential) -> Result<Arc<Session>> {
     static CACHE: tokio::sync::Mutex<Option<Arc<Session>>> = tokio::sync::Mutex::const_new(None);
-    if password.is_empty() {
+    if matches!(&credential,Credential::Password(p) if p.is_empty()) {
         return Err(LOGIN);
     }
-    let pin = read_pin(&file(ip))?;
+    let pin = read_pin(&target.file())?;
     let mut current = CACHE.lock().await;
     if let Some(s) = current.as_ref() {
-        if s.ip == ip
+        if s.target == target
             && s.pin == pin
-            && s.credential == password
+            && s.credential == credential
             && s.healthy.load(Ordering::Acquire)
             && !s.handle.is_closed()
         {
             return Ok(s.clone());
         }
     }
-    let mut handle = connect(ip, Some(pin.clone()), Default::default()).await?;
-    if !handle
-        .authenticate_password("root", password)
-        .await
-        .map_err(|_| LOST)?
-        .success()
-    {
-        return Err(LOGIN);
-    }
-    let active = Arc::new(Session {
-        healthy: AtomicBool::new(true),
-        ip,
-        pin,
-        credential: password.into(),
-        handle,
-    });
+    let active = authenticate(target, credential, pin).await?;
     *current = Some(active.clone());
     Ok(active)
 }
+async fn authenticate(target: Target, credential: Credential, pin: String) -> Result<Arc<Session>> {
+    let mut handle = connect(target, Some(pin.clone()), Default::default()).await?;
+    match &credential {
+        Credential::Password(password) => {
+            if !handle
+                .authenticate_password("root", password.as_str())
+                .await
+                .map_err(|_| LOST)?
+                .success()
+            {
+                return Err(LOGIN);
+            }
+        }
+        Credential::Key {
+            user,
+            filename,
+            digest,
+        } => {
+            use sha2::{Digest, Sha256};
+            let mut raw = read_key(filename)?;
+            let parsed = if Sha256::digest(&raw).as_slice() == digest {
+                russh::keys::PrivateKey::from_openssh(&raw)
+                    .ok()
+                    .filter(|key| !key.is_encrypted())
+            } else {
+                None
+            };
+            raw.fill(0);
+            let key = parsed.ok_or(BAD_KEY)?;
+            let hash = handle
+                .best_supported_rsa_hash()
+                .await
+                .map_err(|_| LOST)?
+                .flatten()
+                .or(Some(russh::keys::ssh_key::HashAlg::Sha256));
+            let signer = russh::keys::PrivateKeyWithHashAlg::new(Arc::new(key), hash);
+            if !handle
+                .authenticate_publickey(user.as_str(), signer)
+                .await
+                .map_err(|_| LOST)?
+                .success()
+            {
+                return Err("Проверьте пользователя и ключ SSH");
+            }
+        }
+    }
+    let active = Arc::new(Session {
+        healthy: AtomicBool::new(true),
+        target,
+        pin,
+        credential,
+        handle,
+    });
+    Ok(active)
+}
 async fn execute(
-    ip: Ipv4Addr,
-    password: &str,
+    target: Target,
+    credential: Credential,
     command: &str,
     input: &[u8],
     failure: &'static str,
@@ -222,7 +340,15 @@ async fn execute(
     if crate::lifecycle::stopping() {
         return Err(LOST);
     }
-    let connection = session(ip, password).await?;
+    let connection = session(target, credential).await?;
+    run_channel(&connection, command, input, failure).await
+}
+async fn run_channel(
+    connection: &Session,
+    command: &str,
+    input: &[u8],
+    failure: &'static str,
+) -> Result<Vec<u8>> {
     let mut pending = Pending(Some(&connection.healthy));
     let handle = &connection.handle;
     let mut channel = handle.channel_open_session().await.map_err(|_| LOST)?;
@@ -274,19 +400,142 @@ pub(super) fn run(
     seconds: u64,
     failure: &'static str,
 ) -> Result<Vec<u8>> {
-    let ip = address(url).ok_or(LOST)?;
+    let target = Target::openwrt(url)?;
     runtime()?.block_on(async {
         timeout(
             Duration::from_secs(seconds),
-            execute(ip, password, command, input, failure),
+            execute(
+                target,
+                Credential::Password(password.into()),
+                command,
+                input,
+                failure,
+            ),
         )
         .await
         .map_err(|_| DEADLINE)?
     })
 }
+pub fn routeros(c: &crate::config::SshKeyLogin, command: &'static str) -> Result<Vec<u8>> {
+    let credential = key_credential(c)?;
+    let target = Target::routeros(c)?;
+    runtime()?.block_on(async {
+        timeout(
+            Duration::from_secs(12),
+            execute(target, credential, command, &[], "Нет метрик RouterOS"),
+        )
+        .await
+        .map_err(|_| DEADLINE)?
+    })
+}
+fn key_credential(c: &crate::config::SshKeyLogin) -> Result<Credential> {
+    use sha2::{Digest, Sha256};
+    c.validate()?;
+    let mut bytes = read_key(&c.identity)?;
+    let digest = Sha256::digest(&bytes).into();
+    bytes.fill(0);
+    let credential = Credential::Key {
+        user: c.user.clone(),
+        filename: c.identity.clone(),
+        digest,
+    };
+    Ok(credential)
+}
+
+// Administrative sessions are never put in the telemetry connection cache.
+pub(crate) struct Admin(Arc<Session>);
+const SFTP: &str = "Проверьте доступ SFTP на MikroTik";
+impl Admin {
+    fn wait<T>(f: impl std::future::Future<Output = Result<T>>) -> Result<T> {
+        runtime()?.block_on(async {
+            timeout(Duration::from_secs(45), f)
+                .await
+                .map_err(|_| DEADLINE)?
+        })
+    }
+    pub fn check_sftp(&self) -> Result<()> {
+        Self::wait(async { self.files().await?.close().await.map_err(|_| SFTP) })
+    }
+    pub(crate) fn login(c: &crate::config::SshKeyLogin) -> Result<Self> {
+        trust_routeros(c)?;
+        let target = Target::routeros(c)?;
+        let pin = read_pin(&target.file())?;
+        let admin = Self(Self::wait(authenticate(target, key_credential(c)?, pin))?);
+        Ok(admin)
+    }
+    pub fn command(&self, cmd: &str) -> Result<String> {
+        let bytes = Self::wait(run_channel(&self.0, cmd, &[], "Ошибка команды RouterOS"))?;
+        String::from_utf8(bytes)
+            .map(|s| s.trim().to_owned())
+            .map_err(|_| LOST)
+    }
+    async fn files(&self) -> Result<russh_sftp::client::SftpSession> {
+        let ch = self
+            .0
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(|_| LOST)?;
+        ch.request_subsystem(true, "sftp").await.map_err(|_| SFTP)?;
+        russh_sftp::client::SftpSession::new(ch.into_stream())
+            .await
+            .map_err(|_| SFTP)
+    }
+    pub fn download(&self, path: &str) -> Result<zeroize::Zeroizing<Vec<u8>>> {
+        use tokio::io::AsyncReadExt;
+        Self::wait(async {
+            let s = self.files().await?;
+            let file = s.open(path).await.map_err(|_| SFTP)?;
+            let mut data = zeroize::Zeroizing::new(Vec::new());
+            file.take(65537)
+                .read_to_end(&mut data)
+                .await
+                .map_err(|_| SFTP)?;
+            if data.is_empty() || data.len() > 65536 {
+                return Err(SFTP);
+            }
+            Ok(data)
+        })
+    }
+    pub fn upload(&self, path: &str, data: &[u8]) -> Result<()> {
+        use russh_sftp::protocol::OpenFlags;
+        use tokio::io::AsyncWriteExt;
+        Self::wait(async {
+            let s = self.files().await?;
+            let mut file = s
+                .open_with_flags(
+                    path,
+                    OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUDE,
+                )
+                .await
+                .map_err(|_| SFTP)?;
+            file.write_all(data).await.map_err(|_| SFTP)?;
+            file.shutdown().await.map_err(|_| SFTP)
+        })?;
+        if self.download(path)?.as_slice() != data {
+            return Err(SFTP);
+        }
+        Ok(())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pins_are_separate_for_routeros_and_custom_ports() {
+        let host = [192u8, 168, 1, 1].map(|v| v.to_string()).join(".");
+        let old = Target::openwrt(&host).unwrap();
+        let ros = Target {
+            routeros: true,
+            ..old
+        };
+        assert_eq!(
+            old.file(),
+            crate::config::root().join(format!("ssh-{host}.pin"))
+        );
+        assert_ne!(old.file(), ros.file());
+        assert_ne!(ros.file(), Target { port: 2222, ..ros }.file());
+    }
     #[test]
     fn stale_session_is_retired_only_after_transport_failure() {
         let healthy = AtomicBool::new(true);
